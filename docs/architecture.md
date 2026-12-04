@@ -27,7 +27,7 @@ OpenPLC Engineering MCP
         |
         +-- cli.py --------- shared OpenPLC CLI execution
         |
-        +-- workspace.py --- authorized roots for lifecycle writes
+        +-- workspace.py --- authorized roots for lifecycle sources/destinations
         |
         +-- lifecycle.py --- create / metadata / clone / export / import
 ```
@@ -132,11 +132,15 @@ It is deliberately not a generic IEC parser or a data-type service layer.
 
 ### `openplc/workspace.py`
 
-Responsible for authorized workspace roots (`OPENPLC_MCP_WORKSPACE_ROOTS`), project-name validation, and safe resolution of create/clone/import destinations and export archive paths. Unconfigured roots default-deny lifecycle writes.
+Responsible for authorized workspace roots (`OPENPLC_MCP_WORKSPACE_ROOTS`), project-name validation, and safe resolution of lifecycle sources and destinations. Unconfigured roots default-deny lifecycle operations.
 
 ### `openplc/lifecycle.py`
 
 Responsible for project lifecycle: official-CLI creation, verified metadata updates with optimistic concurrency, recognized-file clone, MCP current-format package export/import, and failure cleanup that removes only destinations the operation created.
+
+### `openplc/recovery.py`
+
+Persistent original-metadata recovery record and fail-closed guard. Lifecycle updates create the record before replacing metadata and clear it only after completion or verified rollback. Compilation, POU updates and lifecycle source operations check the guard under their project operation lock. See [metadata recovery](tools.md#metadata-recovery).
 
 ### `openplc/compiler.py`
 
@@ -169,12 +173,14 @@ openplc.overview ──► openplc.project, openplc.pous, openplc.datatypes,
                     openplc.variables, openplc.execution, openplc.io
 openplc.execution ─► openplc.project
 openplc.io ─────────► openplc.project
-openplc.pous ──────► openplc.project, openplc.compiler
+openplc.pous ──────► openplc.project, openplc.compiler, openplc.recovery
 openplc.variables ─► openplc.pous, openplc.project
 openplc.datatypes ─► openplc.project
-openplc.compiler ──► openplc.project, openplc.cli
-openplc.lifecycle ─► openplc.project, openplc.workspace, openplc.compiler, openplc.cli
-openplc.workspace ─► (stdlib only)
+openplc.compiler ──► openplc.project, openplc.cli, openplc.recovery
+openplc.lifecycle ─► openplc.project, openplc.workspace, openplc.compiler, openplc.cli, openplc.recovery
+openplc.project ───► openplc.recovery
+openplc.recovery ──► (stdlib + MCP errors)
+openplc.workspace ─► (stdlib + MCP errors)
 ```
 
 `project.py` does not depend on the execution, I/O, POU, variable, data-type, or compiler modules. It is the shared lower-level dependency for local project loading, current configuration-resource lookup, and recognized source-file discovery.

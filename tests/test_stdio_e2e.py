@@ -234,12 +234,75 @@ print(json.dumps({"ok": True, "name": name, "type": ptype, "projectPath": str(de
                 imported_path = imported.structured_content["path"]
                 assert Path(imported_path).is_dir()
 
+                # Untrusted source paths are rejected over the external transport.
+                outside = tmp_path / "outside"
+                outside.mkdir()
+                (outside / "project.json").write_bytes((Path(project_path) / "project.json").read_bytes())
+                external_archive = outside / "external.zip"
+                external_archive.write_bytes(archive.read_bytes())
+                for tool, arguments in (
+                    ("clone_project", {
+                        "project_path": str(outside), "path": str(workspace), "name": "DeniedClone",
+                    }),
+                    ("export_project", {
+                        "project_path": str(outside), "archive_path": str(workspace / "denied.zip"),
+                    }),
+                    ("import_project", {
+                        "archive_path": str(external_archive), "path": str(workspace), "name": "DeniedImport",
+                    }),
+                ):
+                    denied = await session.call_tool(tool, arguments)
+                    assert denied.is_error, denied.content
+                    assert "authorized workspace root" in str(denied.content)
+
                 # Independent engineering content: same POU bytes in clone and import.
                 for other in (clone_path, imported_path):
                     other_pou = Path(other) / "pous" / "programs" / "main.st"
                     assert other_pou.read_bytes() == (
                         Path(project_path) / "pous" / "programs" / "main.st"
                     ).read_bytes()
+
+
+@pytest.mark.anyio
+async def test_stdio_recovery_guard_survives_server_restart(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "project.json").write_text(
+        json.dumps({"meta": {"name": "Test", "type": "plc-project"}}), encoding="utf-8",
+    )
+    marker = project / ".openplc-mcp-recovery.json"
+    marker.write_text("interrupted transaction", encoding="utf-8")
+    env = dict(os.environ)
+    env["OPENPLC_MCP_WORKSPACE_ROOTS"] = str(tmp_path)
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "openplc_engineering_mcp.server"],
+        cwd=tmp_path,
+        env=env,
+    )
+    # Two distinct server processes see the persistent guard. No CLI is needed
+    # because compilation must be denied before resolving the executable.
+    with anyio.fail_after(45):
+        for _ in range(2):
+            async with (
+                stdio_client(server) as (read_stream, write_stream),
+                ClientSession(read_stream, write_stream) as session,
+            ):
+                await session.initialize()
+                validation = await session.call_tool("validate_project", {"project_path": str(project)})
+                assert not validation.is_error
+                assert validation.structured_content is not None
+                assert "recovery required" in validation.structured_content["warnings"][0]
+                denied = await session.call_tool("compile_project", {"project_path": str(project)})
+                assert denied.is_error, denied.content
+                assert "recovery required" in str(denied.content)
+                denied = await session.call_tool("clone_project", {
+                    "project_path": str(project), "path": str(tmp_path), "name": "Denied",
+                })
+                assert denied.is_error, denied.content
+                assert "recovery required" in str(denied.content)
+    assert marker.exists()
+    assert not (tmp_path / "Denied").exists()
 
 
 def _fake_cli_pids(pids_file: Path) -> list[int]:

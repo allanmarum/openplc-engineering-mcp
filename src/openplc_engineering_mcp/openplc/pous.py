@@ -13,6 +13,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.compiler import invalidate_diagnostics, project_operation_lock
 from openplc_engineering_mcp.openplc.project import is_contained, list_source_files, load_project
+from openplc_engineering_mcp.openplc.recovery import require_recovered
 
 PouType = Literal["program", "function-block", "function"]
 
@@ -259,6 +260,7 @@ def update_pou(
     # Serialize with compilation so a concurrent compile_project call cannot
     # interleave with the read-check-replace sequence below.
     with project_operation_lock(root):
+        require_recovered(root)
         matches = _find_pou_matches(root, pou_name)
         if not matches:
             raise ToolError(f'POU not found: "{pou_name}"')

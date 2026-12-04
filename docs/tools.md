@@ -2,7 +2,7 @@
 
 The [development contract](development-contract.md) records the current D1 tool surface. [Release contract revision 1](release-contract.md) remains the frozen thirteen-tool research interface. This document is the source for detailed inputs, outputs, errors, and operation semantics.
 
-The current server registers the eighteen domain-oriented tools listed in the [development contract](development-contract.md). All tools use `open_world_hint: false`. Inspection and diagnostics tools are read-only. Local-write tools are `compile_project`, `update_pou`, `create_project`, `update_project_metadata`, `clone_project`, `export_project`, and `import_project`. Compilation may write local build artifacts through the OpenPLC CLI; lifecycle writes are constrained by `OPENPLC_MCP_WORKSPACE_ROOTS`.
+The current server registers the eighteen domain-oriented tools listed in the [development contract](development-contract.md). All tools use `open_world_hint: false`. Inspection and diagnostics tools are read-only. Local-write tools are `compile_project`, `update_pou`, `create_project`, `update_project_metadata`, `clone_project`, `export_project`, and `import_project`. Compilation may write local build artifacts through the OpenPLC CLI; lifecycle sources and destinations are constrained by `OPENPLC_MCP_WORKSPACE_ROOTS`.
 
 The public registrations live in `src/openplc_engineering_mcp/server.py`. OpenPLC behavior is grouped by responsibility under `src/openplc_engineering_mcp/openplc/`.
 
@@ -469,7 +469,7 @@ Input:
 - `version: str | None` — updates `library.json.version` (`plc-library` only);
 - `description: str | None` — updates `library.json.description` (`plc-library` only).
 
-At least one field is required. The project must be under an authorized workspace root. Stale hashes are rejected without mutation. Changed files and their original bytes are staged before replacement; a failed replacement restores earlier writes, and rollback failure is reported explicitly. This is serialized within one server process, not a crash-atomic multi-file transaction or synchronized Editor co-editing. Unknown metadata keys and non-target files are preserved. The project `type` is immutable. Returns updated identity and a fresh `content_hash`, plus `library` when a library manifest was updated.
+At least one field is required. The project must be under an authorized workspace root. Stale hashes are rejected without mutation. Changed files and their original bytes are staged before replacement, with a persistent [recovery record](#metadata-recovery). A failed replacement restores earlier writes and verifies the old revision; rollback or record cleanup failure leaves the project blocked. This is serialized within one server process, not a crash-atomic multi-file transaction or synchronized Editor co-editing. Unknown metadata keys and non-target files are preserved. The project `type` is immutable. Returns updated identity and a fresh `content_hash`, plus `library` when a library manifest was updated.
 
 ## `clone_project`
 
@@ -479,7 +479,7 @@ Input:
 - `path: str` — existing parent under an authorized workspace root;
 - `name: str | None` — destination name (default: source name).
 
-Copies recognized current-format engineering files only. `build/`, credentials, and unrecognized sidecar files are not copied. Libraries require a recognized `library.json`. Destination must not exist or be inside the source project. Returns the clone identity and relative file list.
+The source must resolve inside an authorized workspace root and must not require recovery. Copies recognized current-format engineering files only. `build/`, credentials, and unrecognized sidecar files are not copied. Libraries require a recognized `library.json`. Destination must not exist or be inside the source project. Returns the clone identity and relative file list.
 
 ## `export_project`
 
@@ -488,7 +488,7 @@ Input:
 - `project_path: str`;
 - `archive_path: str` — new ZIP path under an authorized workspace root.
 
-Writes an MCP current-format project package: ZIP entries are project-relative recognized paths plus `.openplc-mcp-package.json` (`format` `openplc-engineering-mcp/project-package`, `version` `1`, `files` list). This is **not** an official OpenPLC archive, **not** PLCopen XML, and **not** a legacy converter. The archive destination must not exist. Libraries require a recognized `library.json`.
+The source must resolve inside an authorized workspace root and must not require recovery. Writes an MCP current-format project package: ZIP entries are project-relative recognized paths plus `.openplc-mcp-package.json` (`format` `openplc-engineering-mcp/project-package`, `version` `1`, `files` list). This is **not** an official OpenPLC archive, **not** PLCopen XML, and **not** a legacy converter. The archive destination must not exist. Libraries require a recognized `library.json`.
 
 ## `import_project`
 
@@ -498,11 +498,21 @@ Input:
 - `path: str` — existing parent under an authorized workspace root;
 - `name: str | None` — destination name (default: package `meta.name`).
 
-Accepts only the MCP package format above. Rejects absolute or noncanonical paths, traversal, unrecognized files, duplicate or colliding paths, nonregular entries, oversized packages (including manifest bytes), missing `project.json`, libraries without `library.json`, manifest/content mismatches, and unsupported formats. Destination must not exist; failed imports remove the partial destination directory. Returns the imported identity and relative file list.
+The archive source must resolve inside an authorized workspace root. Accepts only the MCP package format above. Rejects absolute or noncanonical paths, traversal, unrecognized files, duplicate or colliding paths, nonregular entries, oversized packages (including manifest bytes), missing `project.json`, libraries without `library.json`, manifest/content mismatches, and unsupported formats. Destination must not exist; failed imports remove the partial destination directory. Returns the imported identity and relative file list.
 
 ## Workspace roots
 
-Lifecycle write tools resolve destinations under `OPENPLC_MCP_WORKSPACE_ROOTS` (`os.pathsep`-separated absolute paths). When unset, those writes fail with an explicit configuration error. Read-only inspection tools do not consult this policy. See the [development contract](development-contract.md).
+Lifecycle tools resolve sources and destinations under `OPENPLC_MCP_WORKSPACE_ROOTS` (`os.pathsep`-separated absolute paths). When unset, those operations fail with an explicit configuration error. Read-only inspection tools do not consult this policy. The prior ST-update and compile path policy is unchanged. See the [development contract](development-contract.md).
+
+## Metadata recovery
+
+Before publishing a metadata change, the server creates `.openplc-mcp-recovery.json` in the project root using exclusive creation, restrictive permissions (on POSIX), and a flushed original-byte record. The record contains the original revision and base64-encoded exact `project.json` and, for libraries, `library.json` bytes. It is not a native OpenPLC object, is never included in clones or packages, and may contain private metadata. Do not share it. A verified commit or successful rollback clears it. An interrupted or failed recovery may leave this file, including an incomplete record.
+
+While it exists (even if malformed or a symlink), metadata changes, ST updates, compilation, cached diagnostics, clone and export fail with a recovery-required error. Read-only inspection remains available if the native files are readable; `validate_project` reports a warning, not a guarantee of consistency. Diagnostics are invalidated before metadata publication. A newly started server checks the same on-disk record.
+
+A trusted local operator must stop concurrent MCP/Editor access, inspect the record and restore the original metadata bytes from its `original_bytes_base64` fields or a verified backup. Confirm that `validate_project` returns the recorded `expected_content_hash` after restoration, then remove the record explicitly on the host. For a partially written record, verify the project against a trusted backup before clearing it. Start a fresh compilation to replace old build results. No MCP tool clears the guard, and simply obtaining a new revision does not bypass it.
+
+The record is a process-interruption and incomplete-rollback guard, not a power-loss-atomic journal or cross-process lock. External filesystem changes and other processes must be coordinated by the operator.
 
 ## Adding a tool
 

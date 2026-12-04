@@ -187,8 +187,8 @@ def update_project_metadata(
     ``validate_project`` for the current metadata revision. ``name``
     updates ``meta.name``. ``version`` and ``description`` update
     ``library.json`` and are accepted only for ``plc-library`` projects.
-    The project type is immutable; unknown metadata is preserved. Compilation
-    is not triggered.
+    The project must be authorized and not require recovery. The project type
+    is immutable; unknown metadata is preserved. Compilation is not triggered.
     """
     return update_openplc_project_metadata(
         project_path,
@@ -206,7 +206,8 @@ def clone_project(project_path: str, path: str, name: str | None = None) -> Clon
     ``path`` is the existing parent directory under an authorized workspace
     root; the clone is ``path/<name>`` (default: the source project name) and
     must not already exist. Build outputs and unrecognized sidecar files are
-    not copied. Compilation is not triggered.
+    not copied. The source must also be authorized and not require recovery.
+    Compilation is not triggered.
     """
     return clone_openplc_project(project_path, path, name=name)
 
@@ -218,7 +219,8 @@ def export_project(project_path: str, archive_path: str) -> ExportProjectResult:
     The package is a bounded current-format project package (ZIP of relative
     paths plus a small manifest), not an official OpenPLC archive and not a
     legacy converter. ``build/`` outputs are excluded. The archive destination
-    must not exist and must be under an authorized workspace root.
+    must not exist and must be under an authorized workspace root. The source
+    must also be authorized and not require recovery.
     """
     return export_openplc_project(project_path, archive_path)
 
@@ -229,8 +231,8 @@ def import_project(archive_path: str, path: str, name: str | None = None) -> Imp
 
     Only recognized relative paths are extracted. Traversal, absolute paths,
     oversized entries, and packages without ``project.json`` are rejected. The
-    destination must not exist and must be under an authorized workspace root.
-    This is not a PLCopen or legacy converter.
+    destination must not exist. Both the archive source and destination must
+    be under authorized workspace roots. This is not a PLCopen or legacy converter.
     """
     return import_openplc_project(archive_path, path, name=name)
 

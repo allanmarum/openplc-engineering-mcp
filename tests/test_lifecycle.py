@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from openplc_engineering_mcp.openplc import cli, lifecycle
+from openplc_engineering_mcp.openplc import cli, compiler, lifecycle
 from openplc_engineering_mcp.openplc.lifecycle import (
     clone_project,
     create_project,
@@ -19,7 +20,9 @@ from openplc_engineering_mcp.openplc.lifecycle import (
     import_project,
     update_project_metadata,
 )
+from openplc_engineering_mcp.openplc.pous import read_pou, update_pou
 from openplc_engineering_mcp.openplc.project import validate_project
+from openplc_engineering_mcp.openplc.recovery import RECOVERY_RECORD
 
 
 def make_project(root: Path, *, name: str = "Example", project_type: str = "plc-project") -> Path:
@@ -354,6 +357,7 @@ def test_library_update_rolls_back_first_file_if_second_fails(
     assert {name: (project / name).read_bytes() for name in before} == before
     assert not list(project.glob(".project.json.*"))
     assert not list(project.glob(".library.json.*"))
+    assert not (project / RECOVERY_RECORD).exists()
 
 
 def test_clone_export_exclude_external_parent_symlink(workspace_root: Path) -> None:
@@ -564,3 +568,178 @@ def test_complete_library_round_trip(workspace_root: Path) -> None:
         manifest = json.loads((Path(result["path"]) / "library.json").read_bytes())
         assert manifest["name"] == name
         assert manifest["custom"] == {"keep": True}
+
+
+
+@pytest.mark.parametrize("operation", ["clone", "export", "import"])
+@pytest.mark.parametrize("through_symlink", [False, True])
+def test_lifecycle_rejects_unauthorized_source(
+    tmp_path: Path, workspace_root: Path, operation: str, through_symlink: bool,
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    source = make_project(outside / "Source")
+    archive = workspace_root / "valid.zip"
+    authorized = make_project(workspace_root / "Authorized")
+    export_project(str(authorized), str(archive))
+    external_archive = outside / "valid.zip"
+    archive.rename(external_archive)
+    target = external_archive if operation == "import" else source
+    if through_symlink:
+        alias = workspace_root / target.name
+        try:
+            alias.symlink_to(target, target_is_directory=target.is_dir())
+        except OSError:
+            pytest.skip("symlinks are unavailable")
+        target = alias
+
+    with pytest.raises(ToolError, match="authorized workspace root"):
+        if operation == "clone":
+            clone_project(str(target), str(workspace_root), name="DeniedClone")
+        elif operation == "export":
+            export_project(str(target), str(workspace_root / "denied.zip"))
+        else:
+            import_project(str(target), str(workspace_root), name="DeniedImport")
+    assert not (workspace_root / "DeniedClone").exists()
+    assert not (workspace_root / "denied.zip").exists()
+    assert not (workspace_root / "DeniedImport").exists()
+
+
+def test_failed_metadata_rollback_blocks_operations_until_manual_recovery(
+    workspace_root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = make_project(workspace_root / "Lib", project_type="plc-library")
+    before = {name: (project / name).read_bytes() for name in ("project.json", "library.json")}
+    revision = validate_project(str(project))["content_hash"]
+    assert revision is not None
+    pou = read_pou(str(project), "main")
+    other = make_project(workspace_root / "Other")
+    other_revision = validate_project(str(other))["content_hash"]
+    assert other_revision is not None
+    monkeypatch.setitem(compiler._LAST_DIAGNOSTICS, str(project), ["stale"])
+    replace = os.replace
+    library_writes = 0
+
+    def fail_commit_and_rollback(source: Path, target: Path) -> None:
+        nonlocal library_writes
+        if target.name == "project.json":
+            raise OSError("injected replacement failure")
+        if target.name == "library.json":
+            library_writes += 1
+            if library_writes == 2:
+                raise OSError("injected rollback failure")
+        replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lifecycle.os, "replace", fail_commit_and_rollback)
+        with pytest.raises(ToolError, match="rollback failed; project recovery required"):
+            update_project_metadata(str(project), revision, name="Renamed", version="1.0.0")
+
+    marker = project / RECOVERY_RECORD
+    assert marker.is_file()
+    assert (project / "project.json").read_bytes() == before["project.json"]
+    assert (project / "library.json").read_bytes() != before["library.json"]
+    record = json.loads(marker.read_bytes())
+    assert record["expected_content_hash"] == revision
+    assert {
+        name: base64.b64decode(raw) for name, raw in record["original_bytes_base64"].items()
+    } == before
+    assert str(project) not in compiler._LAST_DIAGNOSTICS
+    validation = validate_project(str(project))
+    assert validation["warnings"] and "recovery required" in validation["warnings"][0]
+    assert read_pou(str(project), "main") == pou
+
+    with pytest.raises(ToolError, match="recovery required"):
+        update_project_metadata(str(project), validation["content_hash"] or "", name="Unsafe")
+    with pytest.raises(ToolError, match="recovery required"):
+        update_pou(str(project), "main", pou["content"], pou["content_hash"])
+    with pytest.raises(ToolError, match="recovery required"):
+        compiler.compile_project(str(project))
+    with pytest.raises(ToolError, match="recovery required"):
+        compiler.get_diagnostics(str(project))
+    with pytest.raises(ToolError, match="recovery required"):
+        clone_project(str(project), str(workspace_root), name="DeniedClone")
+    with pytest.raises(ToolError, match="recovery required"):
+        export_project(str(project), str(workspace_root / "denied.zip"))
+
+    assert not (workspace_root / "DeniedClone").exists()
+    assert not (workspace_root / "denied.zip").exists()
+    assert update_project_metadata(str(other), other_revision, name="Independent")["name"] == "Independent"
+
+    # A trusted operator restores exact original bytes and removes the guard.
+    for name, raw in before.items():
+        (project / name).write_bytes(raw)
+    assert validate_project(str(project))["content_hash"] == revision
+    marker.unlink()
+    assert not validate_project(str(project))["warnings"]
+    with pytest.raises(ToolError, match="No compilation diagnostics"):
+        compiler.get_diagnostics(str(project))
+    assert update_project_metadata(str(project), revision, name="Recovered")["name"] == "Recovered"
+    assert not marker.exists()
+
+
+def test_recovery_record_cleanup_failure_blocks_next_operation(
+    workspace_root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = make_project(workspace_root / "Project")
+    revision = validate_project(str(project))["content_hash"]
+    assert revision is not None
+    unlink = Path.unlink
+
+    def fail_record_cleanup(path: Path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if path.name == RECOVERY_RECORD:
+            raise OSError("injected record cleanup failure")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", fail_record_cleanup)
+        with pytest.raises(ToolError, match="recovery required: could not clear"):
+            update_project_metadata(str(project), revision, name="Committed")
+    assert (project / RECOVERY_RECORD).is_file()
+    assert validate_project(str(project))["name"] == "Committed"
+    with pytest.raises(ToolError, match="recovery required"):
+        compiler.compile_project(str(project))
+
+
+
+def test_interrupted_metadata_transaction_leaves_recovery_record(
+    workspace_root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = make_project(workspace_root / "Lib", project_type="plc-library")
+    revision = validate_project(str(project))["content_hash"]
+    assert revision is not None
+    original = (project / "library.json").read_bytes()
+    replace = os.replace
+
+    def interrupt_second_replace(source: Path, target: Path) -> None:
+        if target.name == "project.json":
+            raise KeyboardInterrupt
+        replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lifecycle.os, "replace", interrupt_second_replace)
+        with pytest.raises(KeyboardInterrupt):
+            update_project_metadata(str(project), revision, name="Interrupted", version="1.0.0")
+
+    marker = project / RECOVERY_RECORD
+    assert marker.is_file()
+    assert (project / "library.json").read_bytes() != original
+    record = json.loads(marker.read_bytes())
+    assert base64.b64decode(record["original_bytes_base64"]["library.json"]) == original
+    with pytest.raises(ToolError, match="recovery required"):
+        compiler.compile_project(str(project))
+
+
+def test_lifecycle_sources_default_deny_without_roots(
+    workspace_root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = make_project(workspace_root / "Source")
+    archive = workspace_root / "source.zip"
+    export_project(str(project), str(archive))
+    monkeypatch.delenv("OPENPLC_MCP_WORKSPACE_ROOTS")
+    with pytest.raises(ToolError, match="No authorized workspace roots"):
+        clone_project(str(project), str(workspace_root), name="DeniedClone")
+    with pytest.raises(ToolError, match="No authorized workspace roots"):
+        export_project(str(project), str(workspace_root / "denied.zip"))
+    with pytest.raises(ToolError, match="No authorized workspace roots"):
+        import_project(str(archive), str(workspace_root), name="DeniedImport")

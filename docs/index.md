@@ -95,7 +95,8 @@ The implementation is intentionally small and organized by domain responsibility
 | `src/openplc_engineering_mcp/openplc/pous.py` | POU discovery, reading, and Structured Text updating, language mapping, containment checks, and name deduplication |
 | `src/openplc_engineering_mcp/openplc/variables.py` | POU variable extraction from current source declarations and resource-level global variable inspection |
 | `src/openplc_engineering_mcp/openplc/datatypes.py` | Project-defined data-type discovery and normalization from current `datatypes/**/*.dt` files |
-| `src/openplc_engineering_mcp/openplc/workspace.py` | Authorized workspace roots and safe lifecycle destination resolution |
+| `src/openplc_engineering_mcp/openplc/workspace.py` | Authorized workspace roots and safe lifecycle source/destination resolution |
+| `src/openplc_engineering_mcp/openplc/recovery.py` | Persistent metadata recovery record and unsafe-operation guard |
 | `src/openplc_engineering_mcp/openplc/lifecycle.py` | create/metadata/clone/export/import project lifecycle |
 | `src/openplc_engineering_mcp/openplc/compiler.py` | `openplc-cli` compilation, JSON output parsing, and process-local diagnostics |
 | `tests/test_server.py` | MCP-level contract tests using the official SDK client |
