@@ -52,18 +52,21 @@ async def smoke(command: str, project: Path) -> None:
             async with ClientSession(*streams) as session:
                 await session.initialize()
                 listed = await session.list_tools()
-                if len(listed.tools) != 13:
-                    raise RuntimeError(f"expected thirteen tools, found {len(listed.tools)}")
+                if len(listed.tools) != 18:
+                    raise RuntimeError(f"expected eighteen tools, found {len(listed.tools)}")
 
                 is_error, payload, _ = await call(
                     "validate_project", {"project_path": str(project)}
                 )
-                if is_error or payload != {
-                    "valid": True,
-                    "name": "Smoke",
-                    "type": "plc-project",
-                    "warnings": [],
-                }:
+                if (
+                    is_error
+                    or not isinstance(payload, dict)
+                    or payload.get("valid") is not True
+                    or payload.get("name") != "Smoke"
+                    or payload.get("type") != "plc-project"
+                    or payload.get("warnings") != []
+                    or not str(payload.get("content_hash", "")).startswith("sha256:")
+                ):
                     raise RuntimeError(f"validate_project failed: {payload}")
 
                 is_error, payload, _ = await call(

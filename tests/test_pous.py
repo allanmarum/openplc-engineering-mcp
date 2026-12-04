@@ -464,7 +464,7 @@ def test_update_does_not_trigger_compilation(tmp_path: Path, monkeypatch) -> Non
     def forbidden_popen(*args, **kwargs):
         raise AssertionError("update_pou must not compile the project")
 
-    monkeypatch.setattr("openplc_engineering_mcp.openplc.compiler.subprocess.Popen", forbidden_popen)
+    monkeypatch.setattr("openplc_engineering_mcp.openplc.cli.subprocess.Popen", forbidden_popen)
 
     update_pou(str(project), "MAIN", "PROGRAM MAIN\nEND_PROGRAM\n", current_hash(project, "MAIN"))
 

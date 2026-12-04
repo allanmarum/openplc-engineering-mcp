@@ -118,12 +118,12 @@ def test_validate_project_reports_valid_project(tmp_path: Path) -> None:
 
     result = validate_project(str(project))
 
-    assert result == {
-        "valid": True,
-        "name": "Example",
-        "type": "plc-project",
-        "warnings": [],
-    }
+    assert result["valid"] is True
+    assert result["name"] == "Example"
+    assert result["type"] == "plc-project"
+    assert result["warnings"] == []
+    assert result["content_hash"] is not None
+    assert result["content_hash"].startswith("sha256:")
 
 
 def test_validate_project_keeps_meta_only_project_valid(tmp_path: Path) -> None:
@@ -137,6 +137,7 @@ def test_validate_project_keeps_meta_only_project_valid(tmp_path: Path) -> None:
 
     assert result["valid"] is True
     assert result["warnings"] == []
+    assert result["content_hash"] is not None
 
 
 @pytest.mark.parametrize(

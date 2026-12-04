@@ -51,12 +51,12 @@ async def test_stdio_project_round_trip(tmp_path: Path) -> None:
 
                 validated = await session.call_tool("validate_project", {"project_path": str(tmp_path)})
                 assert not validated.is_error
-                assert validated.structured_content == {
-                    "valid": True,
-                    "name": "Stdio project",
-                    "type": "plc-project",
-                    "warnings": [],
-                }
+                assert validated.structured_content is not None
+                assert validated.structured_content["valid"] is True
+                assert validated.structured_content["name"] == "Stdio project"
+                assert validated.structured_content["type"] == "plc-project"
+                assert validated.structured_content["warnings"] == []
+                assert validated.structured_content["content_hash"].startswith("sha256:")
 
                 original = await session.call_tool("read_pou", arguments)
                 assert not original.is_error
@@ -89,6 +89,157 @@ async def test_stdio_project_round_trip(tmp_path: Path) -> None:
 
     # Reaching here also requires both SDK contexts to finish their shutdown paths.
     assert pou.read_bytes() == replacement.encode("utf-8")
+
+
+@pytest.mark.anyio
+async def test_stdio_lifecycle_create_metadata_clone_export_import(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """External stdio client drives create → inspect → metadata → clone/export/import."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+
+    # Official create path: a minimal fake openplc-cli that writes the same
+    # on-disk shape the real CLI produces for a default project.
+    fake_cli = bin_dir / ("openplc-cli.cmd" if os.name == "nt" else "openplc-cli")
+    fake_src = r'''
+import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args[:1] == ["--version"]:
+    print(json.dumps({"ok": True, "version": "0.0.0-fake"}))
+    raise SystemExit(0)
+if args[:1] != ["create"]:
+    print("unsupported", file=sys.stderr)
+    raise SystemExit(2)
+name = args[1]
+path = Path(args[args.index("--path") + 1])
+ptype = args[args.index("--type") + 1] if "--type" in args else "plc-project"
+dest = path / name
+dest.mkdir(parents=True, exist_ok="--force" in args)
+(dest / "project.json").write_text(json.dumps({
+    "meta": {"name": name, "type": ptype},
+    "data": {
+        "pous": [],
+        "dataTypes": [],
+        "libraries": [],
+        "configuration": {"resource": {"tasks": [], "instances": [], "globalVariables": []}},
+    },
+}, indent=2) + "\n", encoding="utf-8")
+(dest / "pous" / "programs").mkdir(parents=True, exist_ok=True)
+(dest / "pous" / "programs" / "main.st").write_bytes(b"PROGRAM main\nEND_PROGRAM\n")
+if ptype == "plc-library":
+    (dest / "library.json").write_text(json.dumps({
+        "name": name, "displayName": name, "version": "0.1.0",
+        "namespace": name.lower(), "description": "",
+    }, indent=2) + "\n", encoding="utf-8")
+print(json.dumps({"ok": True, "name": name, "type": ptype, "projectPath": str(dest)}))
+'''
+    if os.name == "nt":
+        fake_cli.write_text(f'@"{sys.executable}" -c {json.dumps(fake_src)} %*\n', encoding="utf-8")
+        # Simpler: write a python file and a cmd wrapper
+        impl = bin_dir / "fake_cli.py"
+        impl.write_text(fake_src, encoding="utf-8")
+        fake_cli.write_text(f'@"{sys.executable}" "{impl}" %*\n', encoding="utf-8")
+    else:
+        fake_cli.write_text(f"#!{sys.executable}\n" + fake_src, encoding="utf-8")
+        fake_cli.chmod(0o755)
+
+    env = dict(os.environ)
+    env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+    env["OPENPLC_MCP_WORKSPACE_ROOTS"] = str(workspace)
+
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "openplc_engineering_mcp.server"],
+        cwd=tmp_path,
+        env=env,
+    )
+
+    with anyio.fail_after(45):
+        async with stdio_client(server) as (read_stream, write_stream):
+            async with ClientSession(read_stream, write_stream) as session:
+                await session.initialize()
+                listed = await session.list_tools()
+                names = {tool.name for tool in listed.tools}
+                assert {
+                    "create_project",
+                    "update_project_metadata",
+                    "clone_project",
+                    "export_project",
+                    "import_project",
+                } <= names
+
+                created = await session.call_tool(
+                    "create_project",
+                    {"name": "StdioLife", "path": str(workspace), "project_type": "plc-project"},
+                )
+                assert not created.is_error, created.content
+                assert created.structured_content is not None
+                project_path = created.structured_content["path"]
+                assert Path(project_path).is_dir()
+
+                validated = await session.call_tool("validate_project", {"project_path": project_path})
+                assert not validated.is_error
+                assert validated.structured_content is not None
+                content_hash = validated.structured_content["content_hash"]
+                assert content_hash.startswith("sha256:")
+
+                overview = await session.call_tool(
+                    "get_project_overview", {"project_path": project_path}
+                )
+                assert not overview.is_error
+                assert overview.structured_content is not None
+                assert overview.structured_content["name"] == "StdioLife"
+
+                renamed = await session.call_tool(
+                    "update_project_metadata",
+                    {
+                        "project_path": project_path,
+                        "expected_content_hash": content_hash,
+                        "name": "StdioLifeRenamed",
+                    },
+                )
+                assert not renamed.is_error, renamed.content
+                assert renamed.structured_content is not None
+                assert renamed.structured_content["name"] == "StdioLifeRenamed"
+
+                cloned = await session.call_tool(
+                    "clone_project",
+                    {"project_path": project_path, "path": str(workspace), "name": "StdioClone"},
+                )
+                assert not cloned.is_error, cloned.content
+                clone_path = cloned.structured_content["path"]
+                assert Path(clone_path).is_dir()
+
+                archive = workspace / "life.zip"
+                exported = await session.call_tool(
+                    "export_project",
+                    {"project_path": project_path, "archive_path": str(archive)},
+                )
+                assert not exported.is_error, exported.content
+                assert archive.is_file()
+
+                imported = await session.call_tool(
+                    "import_project",
+                    {
+                        "archive_path": str(archive),
+                        "path": str(workspace),
+                        "name": "StdioImported",
+                    },
+                )
+                assert not imported.is_error, imported.content
+                imported_path = imported.structured_content["path"]
+                assert Path(imported_path).is_dir()
+
+                # Independent engineering content: same POU bytes in clone and import.
+                for other in (clone_path, imported_path):
+                    other_pou = Path(other) / "pous" / "programs" / "main.st"
+                    assert other_pou.read_bytes() == (
+                        Path(project_path) / "pous" / "programs" / "main.st"
+                    ).read_bytes()
 
 
 def _fake_cli_pids(pids_file: Path) -> list[int]:

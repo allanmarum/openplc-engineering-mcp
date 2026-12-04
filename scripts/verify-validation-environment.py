@@ -290,7 +290,7 @@ async def verify(root: Path) -> None:
                 await session.initialize()
                 listed = await session.list_tools()
                 names = sorted(tool.name for tool in listed.tools)
-                expect("thirteen discoverable tools", 13, len(names))
+                expect("eighteen discoverable tools", 18, len(names))
 
                 async def call(name: str, **extra) -> dict:
                     result = await session.call_tool(name, {"project_path": str(project), **extra})
@@ -318,11 +318,20 @@ async def verify(root: Path) -> None:
                     return text
 
                 # Read-only inspection checked against fixture-derived expectations.
+                validated = await call("validate_project")
                 expect(
                     "validate_project",
-                    {"valid": True, "name": "EnvironmentSmoke", "type": "plc-project", "warnings": []},
-                    await call("validate_project"),
+                    {
+                        "valid": True,
+                        "name": "EnvironmentSmoke",
+                        "type": "plc-project",
+                        "warnings": [],
+                        "content_hash": validated["content_hash"],
+                    },
+                    validated,
                 )
+                if not str(validated.get("content_hash", "")).startswith("sha256:"):
+                    raise RuntimeError("validate_project missing content_hash")
                 structure = await call("get_project_structure")
                 expect("recognized file inventory", expected_files, structure["files"])
                 expect("resolved project root", str(project.resolve()), structure["path"])
@@ -456,10 +465,17 @@ async def verify(root: Path) -> None:
                     ],
                 )
                 library = fixture_parent / "LibSmoke"
+                library_validated = await call("validate_project", project_path=str(library))
                 expect(
                     "library validation",
-                    {"valid": True, "name": "LibSmoke", "type": "plc-library", "warnings": []},
-                    await call("validate_project", project_path=str(library)),
+                    {
+                        "valid": True,
+                        "name": "LibSmoke",
+                        "type": "plc-library",
+                        "warnings": [],
+                        "content_hash": library_validated["content_hash"],
+                    },
+                    library_validated,
                 )
                 library_overview = await call("get_project_overview", project_path=str(library))
                 expect("library overview has no I/O section", None, library_overview["io"])

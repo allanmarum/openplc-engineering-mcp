@@ -20,14 +20,14 @@
     "sha256": "cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8"
   },
   "electron": {
-    "version": "35.0.0",
-    "url": "https://github.com/electron/electron/releases/download/v35.0.0/electron-v35.0.0-linux-x64.zip",
-    "sha256": "8039868ff424be52c766f673f25c5cfbb0fc06d2a1f3c2327433d3594e754e2f"
+    "version": "37.10.3",
+    "url": "https://github.com/electron/electron/releases/download/v37.10.3/electron-v37.10.3-linux-x64.zip",
+    "sha256": "c0b4edd6bd9858cda4cf7ab299e69a2d3ecd2e5fcca78507bc0851ba35614660"
   },
   "strucpp": {
-    "version": "0.6.6",
-    "url": "https://github.com/Autonomy-Logic/STruCpp/releases/download/v0.6.6/strucpp-0.6.6.tgz",
-    "sha256": "64baa588a70a8d36771820d8fb756fe3048fdd5f111aab38ffa7627c4e6d3519"
+    "version": "0.8.1",
+    "url": "https://github.com/Autonomy-Logic/STruCpp/releases/download/v0.8.1/strucpp-0.8.1.tgz",
+    "sha256": "dc964997e2b4c65f00ec0a11f079f073d52099731042646c8730815f0dc98aaf"
   },
   "arduino_cli": {
     "version": "1.4.1",
@@ -36,9 +36,9 @@
   },
   "openplc": {
     "repository": "https://github.com/Autonomy-Logic/openplc-editor.git",
-    "commit": "f0bb418b9c3419e573dece4222558570f6a31378",
-    "version": "4.2.12",
-    "package_lock_sha256": "8e013eadeabc68971e9487cb3b26b598e7187813fb71112c6d00e3436aa53b80",
+    "commit": "cc4b3bf874628deae0cdf71bc1ac20ec18ee342a",
+    "version": "4.4.0",
+    "package_lock_sha256": "fb3943fd0d0f2652c281c915421fb0b8ec6c549ca2ad802dca8c405e3f78a823",
     "target": "OpenPLC Runtime v4",
     "required_files": [
       "src/cli/main.ts",
@@ -51,5 +51,28 @@
       "src/backend/shared/firmware/hals.json"
     ]
   },
-  "build_backend": "0.13.6"
+  "build_backend": "0.13.6",
+  "baseline_comparison": {
+    "historical_research_pin": {
+      "commit": "f0bb418b9c3419e573dece4222558570f6a31378",
+      "version": "4.2.12",
+      "contract": "release-contract revision 1"
+    },
+    "candidates": [
+      {
+        "ref": "v4.3.5",
+        "commit": "b657afce48407566c1bcba9d94cb9fe359855428",
+        "version": "4.3.5",
+        "notes": "Stable; adds inspect/packages CLI; electron 35.x line; no simulate."
+      },
+      {
+        "ref": "v4.4.0",
+        "commit": "cc4b3bf874628deae0cdf71bc1ac20ec18ee342a",
+        "version": "4.4.0",
+        "notes": "Chosen expanded development baseline. Stable release; create/compile/debug/upload/simulate/packages/inspect; STruC++ 0.8.1; retains ST/IL/LD/SFC/FBD create languages."
+      }
+    ],
+    "selected": "v4.4.0",
+    "selection_reason": "Newest stable supported release that expands the engineering lifecycle surface while retaining every CLI create language and native persistence path required by the development contract. Prefer a stable tag over a moving branch or an older pin that only shrinks the feature matrix."
+  }
 }

@@ -23,7 +23,13 @@ OpenPLC Engineering MCP
         |
         +-- datatypes.py --- datatypes/*.dt
         |
-        +-- compiler.py ---- openplc-cli
+        +-- compiler.py ---- compilation and diagnostics
+        |
+        +-- cli.py --------- shared OpenPLC CLI execution
+        |
+        +-- workspace.py --- authorized roots for lifecycle writes
+        |
+        +-- lifecycle.py --- create / metadata / clone / export / import
 ```
 
 The server provides a small domain-oriented interface between an MCP-compatible agent and a local OpenPLC engineering environment.
@@ -35,7 +41,7 @@ The server provides a small domain-oriented interface between an MCP-compatible 
 3. **Keep OpenPLC authoritative.** Do not copy the complete OpenPLC project schema or reimplement compilation semantics inside the MCP server.
 4. **Support the current project format only.** Historical OpenPLC project representations, migrations, and compatibility fallbacks are outside the architecture boundary.
 5. **Prefer small functions and direct code.** Add layers only when a concrete requirement makes them necessary.
-6. **Expand capabilities incrementally.** Current inspection and diagnostics operations are read-only. Compilation and `update_pou` are the only local write-capable operations: compilation delegates to `openplc-cli`, and `update_pou` atomically replaces one existing Structured Text POU file.
+6. **Expand capabilities incrementally.** Inspection and diagnostics are read-only. Local writes are compilation, `update_pou`, and the lifecycle tools in `lifecycle.py`, constrained by `workspace.py`.
 
 ## Module responsibilities
 
@@ -44,7 +50,7 @@ The server provides a small domain-oriented interface between an MCP-compatible 
 Responsible for:
 
 - creating the `MCPServer`;
-- registering the thirteen public MCP tools;
+- registering the public MCP tools;
 - applying tool annotations;
 - exposing the package entry point;
 - starting the stdio server.
@@ -124,6 +130,14 @@ Responsible for project-defined data-type inspection:
 
 It is deliberately not a generic IEC parser or a data-type service layer.
 
+### `openplc/workspace.py`
+
+Responsible for authorized workspace roots (`OPENPLC_MCP_WORKSPACE_ROOTS`), project-name validation, and safe resolution of create/clone/import destinations and export archive paths. Unconfigured roots default-deny lifecycle writes.
+
+### `openplc/lifecycle.py`
+
+Responsible for project lifecycle: official-CLI creation, verified metadata updates with optimistic concurrency, recognized-file clone, MCP current-format package export/import, and failure cleanup that removes only destinations the operation created.
+
 ### `openplc/compiler.py`
 
 Responsible for compiler behavior:
@@ -134,7 +148,9 @@ Responsible for compiler behavior:
 - capturing non-empty `stderr` lines as diagnostics;
 - keeping the latest diagnostics in process memory per resolved project path.
 
-A separate CLI abstraction is not needed while compilation is the only feature that executes `openplc-cli`.
+### `openplc/cli.py`
+
+Shared CLI resolution, bounded execution, process-tree termination, and interruption handling for compilation and project creation. It does not interpret domain-specific CLI output or mutate project metadata.
 
 ## Dependency direction
 
@@ -156,7 +172,9 @@ openplc.io ─────────► openplc.project
 openplc.pous ──────► openplc.project, openplc.compiler
 openplc.variables ─► openplc.pous, openplc.project
 openplc.datatypes ─► openplc.project
-openplc.compiler ──► openplc.project
+openplc.compiler ──► openplc.project, openplc.cli
+openplc.lifecycle ─► openplc.project, openplc.workspace, openplc.compiler, openplc.cli
+openplc.workspace ─► (stdlib only)
 ```
 
 `project.py` does not depend on the execution, I/O, POU, variable, data-type, or compiler modules. It is the shared lower-level dependency for local project loading, current configuration-resource lookup, and recognized source-file discovery.
@@ -165,9 +183,9 @@ There are no service, repository, adapter, client, project-version resolver, or 
 
 ## State
 
-Most behavior is stateless. The only current process state is the latest compiler diagnostics stored by `openplc/compiler.py` for each resolved project path. This state is replaced by a later completed compilation of the same project, and dropped when `openplc/pous.py` physically replaces a POU or when a compilation attempt produces no new result; it disappears when the server process stops.
+Most behavior is stateless. Lifecycle operations are stateless aside from filesystem effects. The only current process state is the latest compiler diagnostics stored by `openplc/compiler.py` for each resolved project path. This state is replaced by a later completed compilation of the same project, and dropped when `openplc/pous.py` physically replaces a POU or when a compilation attempt produces no new result; it disappears when the server process stops.
 
-Alongside the diagnostics, `openplc/compiler.py` keeps one lock per resolved project path. `compile_project` (executed as a cancellable async tool whose CLI runs in a worker thread) and `update_pou` hold that lock for their duration, so same-project compilations and POU replacements serialize and the latest completed compilation deterministically owns the stored diagnostics. Read-only tools take no lock, and different projects never share one.
+Alongside the diagnostics, `openplc/compiler.py` keeps one lock per resolved project path. `compile_project` (executed as a cancellable async tool whose CLI runs in a worker thread), `update_pou`, metadata updates, and source snapshots for clone/export hold that lock for their mutations or reads, so same-project operations serialize. Metadata and POU changes invalidate cached diagnostics. Read-only tools take no lock, and different projects never share one.
 
 ## Transport
 

@@ -212,6 +212,19 @@ def prepare(root: Path, allow_host: bool, no_sandbox: bool) -> None:
         env,
         evidence,
     )
+    # Exercise lifecycle tools against this same pinned native CLI and the
+    # validation target from environment/validation.json, not a substitute and
+    # not the CLI create default (OpenPLC Simulator) board.
+    native_result = run(
+        [
+            str(root / "mcp-venv" / "bin" / "python"),
+            "-m", "pytest", "-q", "tests/test_lifecycle_native.py",
+            "--basetemp", str(root / "native-pytest-temp"),
+        ],
+        REPO, env, evidence,
+    )
+    if "3 passed" not in native_result or "skipped" in native_result:
+        raise RuntimeError(f"Native lifecycle tests did not all execute: {native_result}")
     packages = subprocess.run(["dpkg-query", "-W"], capture_output=True, text=True, check=False)
     (evidence / "os-packages.txt").write_text(packages.stdout)
     (evidence / "bootstrap.json").write_text(

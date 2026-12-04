@@ -33,23 +33,28 @@ async def client():
 
 @pytest.mark.anyio
 async def test_server_and_tools_are_discoverable(client: Client) -> None:
-    """The server lists exactly the thirteen domain tools with correct annotations."""
+    """The server lists exactly the expanded development contract tools with annotations."""
     assert isinstance(mcp, MCPServer)
     listed = await client.list_tools()
     tools = {tool.name: tool for tool in listed.tools}
     assert set(tools) == {
+        "clone_project",
         "compile_project",
+        "create_project",
+        "export_project",
         "get_diagnostics",
         "get_execution_configuration",
         "get_io_configuration",
         "get_project_overview",
         "get_project_structure",
+        "import_project",
         "list_datatypes",
         "list_global_variables",
         "list_pous",
         "list_variables",
         "read_pou",
         "update_pou",
+        "update_project_metadata",
         "validate_project",
     }
     assert tools["list_datatypes"].annotations
@@ -73,10 +78,24 @@ async def test_server_and_tools_are_discoverable(client: Client) -> None:
     assert tools["list_variables"].annotations.read_only_hint is True
     assert tools["list_variables"].annotations.open_world_hint is False
     assert all(tool.annotations and tool.annotations.open_world_hint is False for tool in listed.tools)
+    write_tools = {
+        "clone_project",
+        "compile_project",
+        "create_project",
+        "export_project",
+        "import_project",
+        "update_pou",
+        "update_project_metadata",
+    }
     assert all(
         tool.annotations and tool.annotations.read_only_hint
         for name, tool in tools.items()
-        if name not in {"compile_project", "update_pou"}
+        if name not in write_tools
+    )
+    assert all(
+        tool.annotations and tool.annotations.read_only_hint is False
+        for name, tool in tools.items()
+        if name in write_tools
     )
 
 
@@ -91,12 +110,12 @@ async def test_tool_call_returns_structured_content(client: Client, tmp_path: Pa
     result = await client.call_tool("validate_project", {"project_path": str(project)})
 
     assert not result.is_error
-    assert result.structured_content == {
-        "valid": True,
-        "name": "Minimal",
-        "type": "plc-project",
-        "warnings": [],
-    }
+    assert result.structured_content is not None
+    assert result.structured_content["valid"] is True
+    assert result.structured_content["name"] == "Minimal"
+    assert result.structured_content["type"] == "plc-project"
+    assert result.structured_content["warnings"] == []
+    assert result.structured_content["content_hash"].startswith("sha256:")
 
 
 @pytest.mark.anyio

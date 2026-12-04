@@ -19,7 +19,7 @@ import pytest
 from conftest import wait_for_cli_invocations, wait_for_process_exit
 from mcp.server.mcpserver.exceptions import ToolError
 
-from openplc_engineering_mcp.openplc import compiler
+from openplc_engineering_mcp.openplc import cli, compiler
 from openplc_engineering_mcp.openplc.compiler import CompileResult, compile_project, get_diagnostics
 
 
@@ -36,9 +36,9 @@ def make_project(root: Path) -> Path:
     return root
 
 
-def resolve_cli(monkeypatch, cli: SimpleNamespace) -> None:
+def resolve_cli(monkeypatch, fake_cli: SimpleNamespace) -> None:
     monkeypatch.setattr(
-        compiler.shutil, "which", lambda name: str(cli.path) if name == "openplc-cli" else None
+        cli.shutil, "which", lambda name: str(fake_cli.path) if name == "openplc-cli" else None
     )
 
 
@@ -119,7 +119,7 @@ def test_abandoned_wait_terminates_the_whole_process_tree(
                 raise SimulatedCancellation
             return super().communicate(input, timeout=timeout)
 
-    monkeypatch.setattr(compiler.subprocess, "Popen", InterruptiblePopen)
+    monkeypatch.setattr(cli.subprocess, "Popen", InterruptiblePopen)
 
     with pytest.raises(SimulatedCancellation):
         compile_project(str(project))
