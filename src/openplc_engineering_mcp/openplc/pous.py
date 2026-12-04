@@ -1,4 +1,4 @@
-"""OpenPLC POU discovery, reading, and updating."""
+"""OpenPLC POU discovery, reading, structured inspection, and updating."""
 
 import contextlib
 import hashlib
@@ -12,28 +12,40 @@ from typing import Literal, TypedDict
 from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.compiler import invalidate_diagnostics, project_operation_lock
+from openplc_engineering_mcp.openplc.graphical import DomainGraph, POUEnvelope, parse_pou_envelope
 from openplc_engineering_mcp.openplc.project import is_contained, list_source_files, load_project
 from openplc_engineering_mcp.openplc.recovery import require_recovered
 
 PouType = Literal["program", "function-block", "function"]
+BodyKind = Literal["textual", "hybrid", "graphical"]
 
 
 class PouInfo(TypedDict):
     """The public identity of one POU recognized by the current project layout."""
+
     name: str
     type: PouType
     language: str
     path: str
+    body_kind: BodyKind
+    documentation: str | None
+    return_type: str | None
+    analysis_completeness: Literal["complete", "partial", "unsupported"]
+    analysis_limitations: list[str]
 
 
 class PouContent(PouInfo):
-    """A readable POU's identity plus its exact source content and content hash."""
+    """A readable POU's identity, structured view, source content, and hash."""
+
     content: str
     content_hash: str
+    body_text: str | None
+    graph: DomainGraph | None
 
 
 class UpdatePouResult(TypedDict):
     """The name and new exact-byte content hash of an updated POU."""
+
     name: str
     content_hash: str
 
@@ -70,6 +82,45 @@ def _content_hash(raw: bytes) -> str:
     return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
+def _body_kind(language: str) -> BodyKind:
+    if language in ("ld", "fbd"):
+        return "graphical"
+    if language in ("python", "cpp"):
+        return "hybrid"
+    return "textual"
+
+
+def _safe_envelope(content: str, pou_type: PouType, pou_name: str, language: str) -> POUEnvelope:
+    """Parse structure for inspection without failing list operations on edge cases."""
+    try:
+        return parse_pou_envelope(content, pou_type, pou_name, language)
+    except ToolError as exc:
+        return {
+            "documentation": None,
+            "return_type": None,
+            "body_kind": _body_kind(language),
+            "body_text": None,
+            "graph": None,
+            "analysis_completeness": "unsupported",
+            "analysis_limitations": [str(exc)],
+        }
+
+
+def _read_source(root: Path, pou_name: str, relative_path: str) -> tuple[bytes, str]:
+    path = root / relative_path
+    if not is_contained(root, path):
+        raise ToolError(f'Could not read POU "{pou_name}": source is outside the project')
+    try:
+        raw = path.read_bytes()
+    except (OSError, RuntimeError) as exc:
+        raise ToolError(f'Could not read POU "{pou_name}": {exc}') from exc
+    try:
+        content = raw.decode("utf-8")
+    except UnicodeError as exc:
+        raise ToolError(f'Could not read POU "{pou_name}": source is not valid UTF-8') from exc
+    return raw, content
+
+
 def _list_pous(root: Path) -> list[PouInfo]:
     """List POUs recognized by the current OpenPLC Editor project layout."""
     by_name: dict[str, PouInfo] = {}
@@ -79,11 +130,32 @@ def _list_pous(root: Path) -> list[PouInfo]:
             if not is_contained(root, path):
                 continue
             suffix = path.suffix.lower()
+            language = _POU_LANGUAGES[suffix]
+            relative = path.relative_to(root).as_posix()
+            name = path.stem
+            try:
+                _raw, content = _read_source(root, name, relative)
+                envelope = _safe_envelope(content, pou_type, name, language)
+            except ToolError:
+                envelope = {
+                    "documentation": None,
+                    "return_type": None,
+                    "body_kind": _body_kind(language),
+                    "body_text": None,
+                    "graph": None,
+                    "analysis_completeness": "unsupported",
+                    "analysis_limitations": ["POU source could not be parsed for structured inspection."],
+                }
             info: PouInfo = {
-                "name": path.stem,
+                "name": name,
                 "type": pou_type,
-                "language": _POU_LANGUAGES[suffix],
-                "path": path.relative_to(root).as_posix(),
+                "language": language,
+                "path": relative,
+                "body_kind": envelope["body_kind"],
+                "documentation": envelope["documentation"],
+                "return_type": envelope["return_type"],
+                "analysis_completeness": envelope["analysis_completeness"],
+                "analysis_limitations": list(envelope["analysis_limitations"]),
             }
             if info["name"] not in by_name:
                 by_name[info["name"]] = info
@@ -98,7 +170,12 @@ def list_pous(project_path: str) -> list[PouInfo]:
 
 
 def read_pou(project_path: str, pou_name: str) -> PouContent:
-    """Read a current-format POU by name, with an exact-byte content hash."""
+    """Read a current-format POU by name with structured inspection fields.
+
+    Returns the exact persisted bytes in ``content`` plus an exact-byte
+    ``content_hash``, and a structured body/interface view. Inspection never
+    mutates the project files.
+    """
     if not pou_name.strip():
         raise ToolError("pou_name must not be empty")
 
@@ -107,26 +184,23 @@ def read_pou(project_path: str, pou_name: str) -> PouContent:
     if pou is None:
         raise ToolError(f'POU not found: "{pou_name}"')
 
-    path = root / pou["path"]
-    try:
-        if not is_contained(root, path):
-            raise ToolError(f'Could not read POU "{pou_name}": source is outside the project')
-        raw = path.read_bytes()
-    except (OSError, RuntimeError) as exc:
-        raise ToolError(f'Could not read POU "{pou_name}": {exc}') from exc
-
-    try:
-        content = raw.decode("utf-8")
-    except UnicodeError as exc:
-        raise ToolError(f'Could not read POU "{pou_name}": source is not valid UTF-8') from exc
+    raw, content = _read_source(root, pou_name, pou["path"])
+    envelope = _safe_envelope(content, pou["type"], pou["name"], pou["language"])
 
     return {
         "name": pou["name"],
         "type": pou["type"],
         "language": pou["language"],
         "path": pou["path"],
+        "body_kind": envelope["body_kind"],
+        "documentation": envelope["documentation"],
+        "return_type": envelope["return_type"],
+        "analysis_completeness": envelope["analysis_completeness"],
+        "analysis_limitations": list(envelope["analysis_limitations"]),
         "content": content,
         "content_hash": _content_hash(raw),
+        "body_text": envelope["body_text"],
+        "graph": envelope["graph"],
     }
 
 
@@ -137,12 +211,18 @@ def _find_pou_matches(root: Path, pou_name: str) -> list[PouInfo]:
         for path in list_source_files(root, relative_dir, set(_POU_LANGUAGES)):
             if path.stem != pou_name or not is_contained(root, path):
                 continue
+            language = _POU_LANGUAGES[path.suffix.lower()]
             matches.append(
                 {
                     "name": path.stem,
                     "type": pou_type,
-                    "language": _POU_LANGUAGES[path.suffix.lower()],
+                    "language": language,
                     "path": path.relative_to(root).as_posix(),
+                    "body_kind": _body_kind(language),
+                    "documentation": None,
+                    "return_type": None,
+                    "analysis_completeness": "unsupported",
+                    "analysis_limitations": [],
                 }
             )
     return matches

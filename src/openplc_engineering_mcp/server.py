@@ -15,6 +15,12 @@ from openplc_engineering_mcp.openplc.execution import (
 )
 from openplc_engineering_mcp.openplc.io import IOConfiguration
 from openplc_engineering_mcp.openplc.io import get_io_configuration as inspect_io_configuration
+from openplc_engineering_mcp.openplc.languages import (
+    SupportedLanguagesResult,
+)
+from openplc_engineering_mcp.openplc.languages import (
+    get_supported_languages as inspect_supported_languages,
+)
 from openplc_engineering_mcp.openplc.lifecycle import (
     CloneProjectResult,
     CreateProjectResult,
@@ -38,6 +44,22 @@ from openplc_engineering_mcp.openplc.pous import update_pou as update_pou_source
 from openplc_engineering_mcp.openplc.project import ProjectStructure, ProjectValidation
 from openplc_engineering_mcp.openplc.project import get_project_structure as inspect_project_structure
 from openplc_engineering_mcp.openplc.project import validate_project as inspect_project
+from openplc_engineering_mcp.openplc.references import (
+    FindReferencesResult,
+    GetDependenciesResult,
+    SearchSymbolsResult,
+)
+from openplc_engineering_mcp.openplc.references import (
+    find_references as inspect_find_references,
+)
+from openplc_engineering_mcp.openplc.references import (
+    get_dependencies as inspect_get_dependencies,
+)
+from openplc_engineering_mcp.openplc.references import (
+    search_symbols as inspect_search_symbols,
+)
+from openplc_engineering_mcp.openplc.symbols import ListSymbolsResult
+from openplc_engineering_mcp.openplc.symbols import list_symbols as inspect_list_symbols
 from openplc_engineering_mcp.openplc.variables import VariableInfo
 from openplc_engineering_mcp.openplc.variables import list_global_variables as inspect_global_variables
 from openplc_engineering_mcp.openplc.variables import list_variables as inspect_variables
@@ -57,6 +79,18 @@ def get_project_overview(project_path: str) -> ProjectOverview:
 def get_project_structure(project_path: str) -> ProjectStructure:
     """Return the relevant file structure of an OpenPLC Editor project."""
     return inspect_project_structure(project_path)
+
+
+@mcp.tool(annotations=_READ_ONLY)
+def get_supported_languages() -> SupportedLanguagesResult:
+    """Discover OpenPLC languages, POU kinds, capabilities, and graphical vocabulary.
+
+    Reports native recognition/loading/saving/editing/compilation/runtime and
+    MCP inspection/mutation support for ST, IL, LD, FBD, Python, C++, and SFC,
+    plus LD/FBD engineering node and connection vocabulary. Runtime behavioral
+    qualification is NOT_YET_QUALIFIED.
+    """
+    return inspect_supported_languages()
 
 
 @mcp.tool(annotations=_READ_ONLY)
@@ -85,7 +119,7 @@ def get_io_configuration(project_path: str) -> IOConfiguration:
 
 @mcp.tool(annotations=_READ_ONLY)
 def read_pou(project_path: str, pou_name: str) -> PouContent:
-    """Read a POU from an OpenPLC project by name."""
+    """Read a POU from an OpenPLC project by name with structured body inspection."""
     return inspect_pou(project_path, pou_name)
 
 
@@ -118,9 +152,56 @@ def list_global_variables(project_path: str) -> list[VariableInfo]:
 
     This returns only configuration.resource.globalVariables; POU VAR_GLOBAL
     declarations and named global variable lists (GVLs) are separate concepts
-    outside this tool.
+    outside this tool. Use list_symbols for GVL discovery.
     """
     return inspect_global_variables(project_path)
+
+
+@mcp.tool(annotations=_READ_ONLY)
+def list_symbols(project_path: str, kinds: list[str] | None = None) -> ListSymbolsResult:
+    """Discover engineering symbols: types, GVLs, globals, builtins, libraries, tasks, I/O, POUs."""
+    return inspect_list_symbols(project_path, kinds=kinds)
+
+
+@mcp.tool(annotations=_READ_ONLY)
+def find_references(
+    project_path: str,
+    symbol_name: str,
+    symbol_kind: str | None = None,
+    direction: str = "incoming",
+    pou_name: str | None = None,
+) -> FindReferencesResult:
+    """Find incoming or outgoing references to a project symbol with resolution status.
+
+    Uncertainty is scoped to the queried symbol. Python/C++ dynamic references
+    are reported as unsupported rather than proven.
+    """
+    return inspect_find_references(
+        project_path,
+        symbol_name,
+        symbol_kind=symbol_kind,
+        direction=direction,
+        pou_name=pou_name,
+    )
+
+
+@mcp.tool(annotations=_READ_ONLY)
+def get_dependencies(project_path: str, pou_name: str) -> GetDependenciesResult:
+    """Return outgoing and incoming project-level dependencies for one POU."""
+    return inspect_get_dependencies(project_path, pou_name)
+
+
+@mcp.tool(annotations=_READ_ONLY)
+def search_symbols(
+    project_path: str,
+    query: str,
+    kinds: list[str] | None = None,
+    case_sensitive: bool = False,
+) -> SearchSymbolsResult:
+    """Search project engineering symbols by name or qualified name."""
+    return inspect_search_symbols(
+        project_path, query, kinds=kinds, case_sensitive=case_sensitive
+    )
 
 
 @mcp.tool(annotations=_READ_ONLY)

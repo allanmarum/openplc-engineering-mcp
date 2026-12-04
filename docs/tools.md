@@ -1,8 +1,8 @@
 # MCP tools
 
-The [development contract](development-contract.md) records the current D1 tool surface. [Release contract revision 1](release-contract.md) remains the frozen thirteen-tool research interface. This document is the source for detailed inputs, outputs, errors, and operation semantics.
+The [development contract](development-contract.md) records the current D2 tool surface. [Release contract revision 1](release-contract.md) remains the frozen thirteen-tool research interface. This document is the source for detailed inputs, outputs, errors, and operation semantics.
 
-The current server registers the eighteen domain-oriented tools listed in the [development contract](development-contract.md). All tools use `open_world_hint: false`. Inspection and diagnostics tools are read-only. Local-write tools are `compile_project`, `update_pou`, `create_project`, `update_project_metadata`, `clone_project`, `export_project`, and `import_project`. Compilation may write local build artifacts through the OpenPLC CLI; lifecycle sources and destinations are constrained by `OPENPLC_MCP_WORKSPACE_ROOTS`.
+The current server registers the twenty-three domain-oriented tools listed in the [development contract](development-contract.md). All tools use `open_world_hint: false`. Inspection and diagnostics tools are read-only. Local-write tools are `compile_project`, `update_pou`, `create_project`, `update_project_metadata`, `clone_project`, `export_project`, and `import_project`. Compilation may write local build artifacts through the OpenPLC CLI; lifecycle sources and destinations are constrained by `OPENPLC_MCP_WORKSPACE_ROOTS`.
 
 The public registrations live in `src/openplc_engineering_mcp/server.py`. OpenPLC behavior is grouped by responsibility under `src/openplc_engineering_mcp/openplc/`.
 
@@ -12,14 +12,19 @@ All project-inspection tools target the **current OpenPLC Editor project format 
 | --- | --- | --- |
 | `get_project_overview` | yes | Orient further inspection using a concise engineering navigation map |
 | `get_project_structure` | yes | Inspect recognized files in an OpenPLC project |
-| `list_pous` | yes | Discover Programs, Function Blocks, and Functions |
+| `get_supported_languages` | yes | Discover languages, POU kinds, capabilities, and LD/FBD vocabulary |
+| `list_pous` | yes | Discover Programs, Function Blocks, and Functions with structured identity |
 | `list_datatypes` | yes | Inspect project-defined enumerated, structure, and array data types |
 | `get_execution_configuration` | yes | Inspect configured Tasks and Program Instances |
 | `get_io_configuration` | yes | Inspect the selected device board and its active local physical I/O mapping |
-| `read_pou` | yes | Read a POU by domain name without requiring its filesystem path |
+| `read_pou` | yes | Read a POU by domain name with structured body inspection |
 | `update_pou` | no | Replace the complete content of an existing Structured Text POU |
 | `list_variables` | yes | Inspect variables declared by a POU |
 | `list_global_variables` | yes | Inspect the project's resource-level global variables |
+| `list_symbols` | yes | Discover engineering symbols (types, GVLs, builtins, libraries, tasks, I/O, communication, POUs) |
+| `find_references` | yes | Find incoming or outgoing references to a symbol with resolution status |
+| `get_dependencies` | yes | Return outgoing and incoming project-level dependencies for one POU |
+| `search_symbols` | yes | Search project engineering symbols by name |
 | `validate_project` | yes | Check the MCP's shallow project preconditions |
 | `compile_project` | no | Compile through `openplc-cli` |
 | `get_diagnostics` | yes | Return diagnostics captured from the latest compilation |
@@ -84,9 +89,30 @@ Returns the current-format Programs, Function Blocks, and Functions discovered f
 - `name`;
 - `type`;
 - `language`;
-- project-relative `path`.
+- project-relative `path`;
+- `body_kind` — `textual`, `hybrid`, or `graphical`;
+- `documentation` — leading POU documentation comment, or `null`;
+- `return_type` — Function return type, or `null`;
+- `analysis_completeness` — `complete`, `partial`, or `unsupported`;
+- `analysis_limitations` — structured-inspection limitations for this POU.
 
 Historical JSON-only POUs are not supported. See [`openplc-projects.md`](openplc-projects.md) for language mapping and discovery behavior.
+
+## `get_supported_languages`
+
+Input: none.
+
+Returns the pinned OpenPLC language/capability matrix without requiring a project path:
+
+- `upstream` — repository, commit `cc4b3bf874628deae0cdf71bc1ac20ec18ee342a`, version `4.4.0`;
+- `validation_target` — `OpenPLC Runtime v4`;
+- `languages` — one entry per language id (`st`, `il`, `ld`, `fbd`, `python`, `cpp`, `sfc`) with display name, body kind, file extensions, legal POU kinds, native recognition/loading/saving/editing/compilation/runtime states, MCP inspection/mutation states, CLI create support, targets, compilation notes, runtime qualification (`NOT_YET_QUALIFIED`), unsupported reasons, and evidence paths;
+- `graphical_vocabulary` — LD and FBD node kinds, variants, ports, required metadata, connection rules, and evidence;
+- `notes` — pipeline and mutation boundaries.
+
+SFC is classified as a recognized upstream identifier that is **not** a supported current-format POU body (no mapped extension, serializer throws, editor stub, compile rejects real SFC). Do not invent a speculative `.sfc` format.
+
+Runtime behavioral qualification for this offline feature is `NOT_YET_QUALIFIED`.
 
 ## `list_datatypes`
 
@@ -237,11 +263,20 @@ Returns one current-format POU source with:
 - `language`;
 - project-relative `path`;
 - `content` exactly as read from the selected UTF-8 source file;
-- `content_hash`, an exact-byte SHA-256 token of the persisted file.
+- `content_hash`, an exact-byte SHA-256 token of the persisted file;
+- `body_kind` — `textual` (`st`/`il`), `hybrid` (`python`/`cpp`), or `graphical` (`ld`/`fbd`);
+- `documentation` — leading documentation comment, or `null`;
+- `return_type` — Function return type, or `null`;
+- `body_text` — body region after declarations for textual/hybrid bodies, or the JSON body text for graphical bodies before domain extraction;
+- `graph` — for `ld`/`fbd`, a domain graph of rungs/nodes/edges with stable ids, kinds, variants, labels, block types, instance names, pins, and ports; `null` otherwise;
+- `analysis_completeness` — `complete`, `partial`, or `unsupported`;
+- `analysis_limitations` — explicit limits of structured inspection for this POU.
 
-The caller identifies the POU by name rather than by filesystem path. An empty `pou_name`, an unknown POU name, or an unreadable source file is exposed as an MCP tool error. The operation performs no parsing, normalization, dependency analysis, or modification of POU content.
+The caller identifies the POU by name rather than by filesystem path. An empty `pou_name`, an unknown POU name, or an unreadable source file is exposed as an MCP tool error. Inspection performs no modification of POU content.
 
-The `content` and `content_hash` are derived from the same exact persisted bytes with no newline normalization, so the pair always describes one consistent version. The hash is the optimistic-concurrency token required by [`update_pou`](#update_pou).
+The `content` and `content_hash` are derived from the same exact persisted bytes with no newline normalization, so the pair always describes one consistent version. The hash is the optimistic-concurrency token required by [`update_pou`](#update_pou). Unknown upstream fields inside graphical JSON remain preserved in `content` and are never rewritten during inspection.
+
+Python and C++ bodies are returned as text; dynamic host-language references are not semantically resolved and are reported as partial/unsupported rather than complete.
 
 ## `update_pou`
 
@@ -361,9 +396,79 @@ Returns the project's resource-level global variables stored under `data.configu
 
 `class` is always `global` because the containing resource defines the scope. The declared type is read from the current OpenPLC structured type object's `value` field. Empty stored optional values are normalized to `null`.
 
-The tool intentionally does not scan POUs for `VAR_GLOBAL` declarations and does not include named global variable lists (`globalVariableLists` / GVLs).
+The tool intentionally does not scan POUs for `VAR_GLOBAL` declarations and does not include named global variable lists (`globalVariableLists` / GVLs). Use [`list_symbols`](#list_symbols) for GVL discovery.
 
 A project with no execution configuration or no `globalVariables` returns an empty list. Structurally malformed current-format data is raised as an MCP tool error. Historical configuration and alternate variable representations are unsupported.
+
+## `list_symbols`
+
+Input:
+
+- `project_path: str`;
+- `kinds: list[str] | None` — optional subset of symbol kinds.
+
+Returns recognized engineering symbols with `kind`, `name`, `qualified_name`, and `detail`, plus `completeness` and `limitations`.
+
+Supported `kinds`:
+
+| Kind | Source |
+| --- | --- |
+| `elementary_type` | Pinned strucpp IEC elementary type names |
+| `data_type` | Project `datatypes/**/*.dt` |
+| `global_variable_list` | `data.globalVariableLists` |
+| `global_variable` | GVL members and resource `globalVariables` |
+| `builtin_function` | Editor `keywords.builtinFunctions` names |
+| `builtin_function_block` | Editor standard FB names (TON, CTU, …) |
+| `library` | Opt-in `data.libraries` name/version refs |
+| `task` | Execution Tasks |
+| `program_instance` | Execution Program Instances |
+| `io_alias` | Active-board I/O aliases |
+| `communication_object` | Servers and remote devices (incl. OPC-UA node bindings when present) |
+| `pou` | Current-format POUs |
+
+Full `.stlib` library signatures are **not** installed into the MCP process; library entries report `signatures: not_available_without_editor_library_pool`. Built-in names are authoritative for the pinned editor keyword tables but do not include full parameter signatures.
+
+Unknown `kinds` values are tool errors. Result `completeness` is `partial` because library member signatures and dynamic host-language symbols are out of scope.
+
+## `find_references`
+
+Input:
+
+- `project_path: str`;
+- `symbol_name: str`;
+- `symbol_kind: str | None` — optional disambiguator when names collide;
+- `direction: str` — `incoming` (default), `outgoing`, or `both`;
+- `pou_name: str | None` — required for `outgoing`/`both`.
+
+Returns:
+
+- `target` — name, resolved kind, resolution (`resolved` / `ambiguous` / `unresolved`), and candidate kinds;
+- `direction`;
+- `references` — sites with `pou_name`, `pou_language`, `kind` (`call`, `instantiate`, `type`, `read`, `write`, `graph_node`, `task_program`, `unresolved`, …), `line`/`column` or `node_id`/`rung_id`, `scope`, `resolution`, and `notes`;
+- `completeness` — always `partial` for this conservative analysis;
+- `limitations`.
+
+Analysis is comment- and string-aware for textual bodies and walks native LD/FBD domain graphs for graphical bodies. IEC identifier matching is case-insensitive. Ambiguous project names require `symbol_kind` for a resolved target. Local variable shadowing of a global symbol is reported in `notes` rather than silently claimed as a global resolution. Python/C++ dynamic references are `unsupported`/`unresolved`, never proven complete.
+
+## `get_dependencies`
+
+Input:
+
+- `project_path: str`;
+- `pou_name: str`.
+
+Returns `root`, outbound `dependencies`, inbound `reverse_dependencies`, `completeness` (`partial`), and `limitations`. Each edge carries `source`, `target`, `kind`, and a `site` in the same shape as `find_references`. Task/Program Instance bindings appear as `task_program` edges. Library internals are not expanded.
+
+## `search_symbols`
+
+Input:
+
+- `project_path: str`;
+- `query: str`;
+- `kinds: list[str] | None`;
+- `case_sensitive: bool` (default `false`).
+
+Returns symbol-name matches (`kind`, `name`, `qualified_name`, `detail`) plus completeness and limitations. This is a symbol-name search, not a free-text source grep.
 
 ## `validate_project`
 

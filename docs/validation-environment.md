@@ -95,7 +95,7 @@ The server's stdio is a protocol connection; connect it to the MCP client rather
 Bootstrap invokes `scripts/verify-validation-environment.py` with the new virtual environment. It launches an external MCP server over stdio and checks:
 
 1. Python/SDK, CLI, and bundled Arduino CLI versions and relevant hashes;
-2. eighteen discoverable tools and a reference `plc-project` created by the real CLI, seeded with one Program, Function Block, and Function POU, a `.dt` data type, a resource global variable, a cyclic Task with a Program Instance, and a non-empty active-board pin mapping;
+2. twenty-three discoverable tools and a reference `plc-project` created by the real CLI, seeded with one Program, Function Block, and Function POU, a `.dt` data type, a resource global variable, a cyclic Task with a Program Instance, and a non-empty active-board pin mapping;
 3. read-only inspection of all of the above through every inspection tool, compared against expectations derived from the fixture bytes and files rather than from server responses;
 4. successful real compilation for the configured Runtime v4 target;
 5. stale-hash `update_pou` rejection leaving the persisted bytes untouched;

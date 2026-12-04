@@ -204,14 +204,39 @@ async def verify(root: Path) -> None:
     source = project / "pous" / "programs" / "main.st"
     expected_files = project_files(project)
     expected_pous = [
-        {"name": "AddTen", "type": "function", "language": "st", "path": "pous/functions/AddTen.st"},
+        {
+            "name": "AddTen",
+            "type": "function",
+            "language": "st",
+            "path": "pous/functions/AddTen.st",
+            "body_kind": "textual",
+            "documentation": None,
+            "return_type": "INT",
+            "analysis_completeness": "complete",
+            "analysis_limitations": [],
+        },
         {
             "name": "Motor",
             "type": "function-block",
             "language": "st",
             "path": "pous/function-blocks/Motor.st",
+            "body_kind": "textual",
+            "documentation": None,
+            "return_type": None,
+            "analysis_completeness": "complete",
+            "analysis_limitations": [],
         },
-        {"name": "main", "type": "program", "language": "st", "path": "pous/programs/main.st"},
+        {
+            "name": "main",
+            "type": "program",
+            "language": "st",
+            "path": "pous/programs/main.st",
+            "body_kind": "textual",
+            "documentation": None,
+            "return_type": None,
+            "analysis_completeness": "complete",
+            "analysis_limitations": [],
+        },
     ]
     expected_execution = {
         "tasks": [
@@ -290,7 +315,7 @@ async def verify(root: Path) -> None:
                 await session.initialize()
                 listed = await session.list_tools()
                 names = sorted(tool.name for tool in listed.tools)
-                expect("eighteen discoverable tools", 18, len(names))
+                expect("twenty-three discoverable tools", 23, len(names))
 
                 async def call(name: str, **extra) -> dict:
                     result = await session.call_tool(name, {"project_path": str(project), **extra})
@@ -336,7 +361,10 @@ async def verify(root: Path) -> None:
                 expect("recognized file inventory", expected_files, structure["files"])
                 expect("resolved project root", str(project.resolve()), structure["path"])
                 expect("engineering overview", expected_overview, await call("get_project_overview"))
-                expect("POU discovery", expected_pous, (await call("list_pous"))["result"])
+                listed_pous = await call("list_pous")
+                if isinstance(listed_pous, dict) and "result" in listed_pous:
+                    listed_pous = listed_pous["result"]
+                expect("POU discovery", expected_pous, listed_pous)
                 for pou_name in sorted(pou_contents):
                     pou = await call("read_pou", pou_name=pou_name)
                     expected_entry = next(item for item in expected_pous if item["name"] == pou_name)
