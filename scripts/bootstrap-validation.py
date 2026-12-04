@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -16,16 +17,79 @@ import sys
 import tarfile
 import time
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 MANIFEST = REPO / "environment" / "validation.json"
+NATIVE_LIFECYCLE_TEST = REPO / "tests" / "test_lifecycle_native.py"
 
 
 def sha256(path: Path) -> str:
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def discover_native_test_names(test_path: Path) -> list[str]:
+    """Return top-level ``test_*`` function names from a pytest module."""
+    tree = ast.parse(test_path.read_text(encoding="utf-8"), filename=str(test_path))
+    names = [
+        node.name
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
+    ]
+    if not names:
+        raise RuntimeError(f"No native lifecycle tests discovered in {test_path}")
+    return names
+
+
+def verify_native_lifecycle_junit(junit_path: Path, expected_names: list[str]) -> None:
+    """Require every expected native test to have executed and passed.
+
+    Uses pytest JUnit XML rather than scraping human-readable summaries so the
+    check stays correct as the native suite grows.
+    """
+    if not expected_names:
+        raise RuntimeError("Expected native lifecycle test names must not be empty")
+    if not junit_path.is_file():
+        raise RuntimeError(f"Native lifecycle JUnit report missing: {junit_path}")
+    try:
+        report = ET.parse(junit_path).getroot()
+    except ET.ParseError as error:
+        raise RuntimeError(f"Native lifecycle JUnit report is not valid XML: {error}") from error
+
+    cases_by_name: dict[str, list[ET.Element]] = {}
+    for case in report.iter("testcase"):
+        cases_by_name.setdefault(case.get("name") or "", []).append(case)
+
+    problems: list[str] = []
+    for name in expected_names:
+        matches = cases_by_name.get(name)
+        if not matches:
+            problems.append(f"missing expected test: {name}")
+            continue
+        case = matches[0]
+        if case.find("failure") is not None:
+            problems.append(f"failed: {name}")
+        elif case.find("error") is not None:
+            problems.append(f"error: {name}")
+        elif case.find("skipped") is not None:
+            problems.append(f"skipped: {name}")
+
+    for name, matches in sorted(cases_by_name.items()):
+        if name in expected_names:
+            continue
+        case = matches[0]
+        if case.find("failure") is not None or case.find("error") is not None:
+            problems.append(f"failed: {name}")
+        elif case.find("skipped") is not None:
+            problems.append(f"skipped: {name}")
+
+    if problems:
+        raise RuntimeError(
+            "Native lifecycle tests did not all execute successfully: " + "; ".join(problems)
+        )
 
 
 def download(spec: dict, destination: Path) -> None:
@@ -51,11 +115,18 @@ def run(args: list[str], cwd: Path, env: dict, evidence: Path, timeout: int = 12
         try:
             code = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGTERM)
+            # POSIX-only process-group cleanup; prepare() already requires Linux.
+            killpg = getattr(os, "killpg", None)
+            sigkill = getattr(signal, "SIGKILL", None)
+            if killpg is None or sigkill is None:  # pragma: no cover - non-Linux host
+                process.kill()
+                process.wait()
+                raise RuntimeError(f"Timed out: {shlex.join(args)}") from None
+            killpg(process.pid, signal.SIGTERM)
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
+                killpg(process.pid, sigkill)
                 process.wait()
             raise RuntimeError(f"Timed out: {shlex.join(args)}") from None
     prefix.with_suffix(".command.json").write_text(
@@ -215,16 +286,19 @@ def prepare(root: Path, allow_host: bool, no_sandbox: bool) -> None:
     # Exercise lifecycle tools against this same pinned native CLI and the
     # validation target from environment/validation.json, not a substitute and
     # not the CLI create default (OpenPLC Simulator) board.
-    native_result = run(
+    junit_path = evidence / "native-lifecycle.junit.xml"
+    run(
         [
             str(root / "mcp-venv" / "bin" / "python"),
             "-m", "pytest", "-q", "tests/test_lifecycle_native.py",
             "--basetemp", str(root / "native-pytest-temp"),
+            f"--junitxml={junit_path}",
         ],
         REPO, env, evidence,
     )
-    if "3 passed" not in native_result or "skipped" in native_result:
-        raise RuntimeError(f"Native lifecycle tests did not all execute: {native_result}")
+    verify_native_lifecycle_junit(
+        junit_path, discover_native_test_names(NATIVE_LIFECYCLE_TEST)
+    )
     packages = subprocess.run(["dpkg-query", "-W"], capture_output=True, text=True, check=False)
     (evidence / "os-packages.txt").write_text(packages.stdout)
     (evidence / "bootstrap.json").write_text(

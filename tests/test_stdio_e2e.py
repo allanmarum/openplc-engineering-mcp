@@ -284,21 +284,23 @@ async def test_stdio_recovery_guard_survives_server_restart(tmp_path: Path) -> N
     # because compilation must be denied before resolving the executable.
     with anyio.fail_after(45):
         for _ in range(2):
-            async with stdio_client(server) as (read_stream, write_stream):
-                async with ClientSession(read_stream, write_stream) as session:
-                    await session.initialize()
-                    validation = await session.call_tool("validate_project", {"project_path": str(project)})
-                    assert not validation.is_error
-                    assert validation.structured_content is not None
-                    assert "recovery required" in validation.structured_content["warnings"][0]
-                    denied = await session.call_tool("compile_project", {"project_path": str(project)})
-                    assert denied.is_error, denied.content
-                    assert "recovery required" in str(denied.content)
-                    denied = await session.call_tool("clone_project", {
-                        "project_path": str(project), "path": str(tmp_path), "name": "Denied",
-                    })
-                    assert denied.is_error, denied.content
-                    assert "recovery required" in str(denied.content)
+            async with (
+                stdio_client(server) as (read_stream, write_stream),
+                ClientSession(read_stream, write_stream) as session,
+            ):
+                await session.initialize()
+                validation = await session.call_tool("validate_project", {"project_path": str(project)})
+                assert not validation.is_error
+                assert validation.structured_content is not None
+                assert "recovery required" in validation.structured_content["warnings"][0]
+                denied = await session.call_tool("compile_project", {"project_path": str(project)})
+                assert denied.is_error, denied.content
+                assert "recovery required" in str(denied.content)
+                denied = await session.call_tool("clone_project", {
+                    "project_path": str(project), "path": str(tmp_path), "name": "Denied",
+                })
+                assert denied.is_error, denied.content
+                assert "recovery required" in str(denied.content)
     assert marker.exists()
     assert not (tmp_path / "Denied").exists()
 
