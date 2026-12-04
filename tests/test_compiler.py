@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from openplc_engineering_mcp.openplc import compiler
+from openplc_engineering_mcp.openplc import cli
 from openplc_engineering_mcp.openplc.compiler import compile_project, get_diagnostics
 from openplc_engineering_mcp.openplc.pous import UpdatePouResult, update_pou
 
@@ -29,15 +29,15 @@ def stub_process_termination(monkeypatch) -> None:
     The stub processes below carry a fake pid, so real termination helpers must
     never run against them; descendant cleanup is covered by real-process tests.
     """
-    monkeypatch.setattr(compiler, "_terminate_process_tree", lambda process: None)
-    monkeypatch.setattr(compiler, "_reap_terminated", lambda process: None)
+    monkeypatch.setattr(cli, "_terminate_process_tree", lambda process: None)
+    monkeypatch.setattr(cli, "_reap_terminated", lambda process: None)
 
 
 @pytest.fixture
 def cli_on_path(monkeypatch) -> str:
     """Resolve openplc-cli to a stable fake path so tests do not depend on the host."""
     monkeypatch.setattr(
-        "openplc_engineering_mcp.openplc.compiler.shutil.which",
+        "openplc_engineering_mcp.openplc.cli.shutil.which",
         lambda name: FAKE_CLI if name == "openplc-cli" else None,
     )
     return FAKE_CLI
@@ -79,7 +79,7 @@ def install_cli(
             raise spawn_error
         return StubProcess(args, **kwargs)
 
-    monkeypatch.setattr("openplc_engineering_mcp.openplc.compiler.subprocess.Popen", stub_popen)
+    monkeypatch.setattr("openplc_engineering_mcp.openplc.cli.subprocess.Popen", stub_popen)
     stub_process_termination(monkeypatch)
     return calls, timeouts
 
@@ -167,7 +167,7 @@ def test_compile_project_reports_missing_cli_and_invalidates_diagnostics(
 ) -> None:
     project = make_project(tmp_path / "project")
     compile_success(monkeypatch, project)
-    monkeypatch.setattr("openplc_engineering_mcp.openplc.compiler.shutil.which", lambda name: None)
+    monkeypatch.setattr("openplc_engineering_mcp.openplc.cli.shutil.which", lambda name: None)
 
     with pytest.raises(ToolError, match="openplc-cli was not found on PATH"):
         compile_project(str(project))
@@ -337,7 +337,7 @@ def install_gated_cli(monkeypatch, *, first_release: threading.Event) -> list[st
             order.append("exit")
             return '{"ok": 1}', ""
 
-    monkeypatch.setattr("openplc_engineering_mcp.openplc.compiler.subprocess.Popen", GatedProcess)
+    monkeypatch.setattr("openplc_engineering_mcp.openplc.cli.subprocess.Popen", GatedProcess)
     stub_process_termination(monkeypatch)
     return order
 

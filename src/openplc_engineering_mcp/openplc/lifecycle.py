@@ -13,9 +13,7 @@ import json
 import os
 import re
 import shutil
-import signal
 import stat
-import subprocess
 import tempfile
 import zipfile
 from collections.abc import Iterator
@@ -24,8 +22,8 @@ from typing import Any, TypedDict
 
 from mcp.server.mcpserver.exceptions import ToolError
 
+from openplc_engineering_mcp.openplc import cli
 from openplc_engineering_mcp.openplc.compiler import (
-    _resolve_cli,
     invalidate_diagnostics,
     project_operation_lock,
 )
@@ -194,7 +192,7 @@ def _run_create_cli(
     interval: str,
     destination: Path,
 ) -> None:
-    executable = _resolve_cli()
+    executable = cli.resolve_cli()
     command = [
         executable,
         "create",
@@ -210,34 +208,11 @@ def _run_create_cli(
         # The destination was exclusively created by this operation.
         "--force",
     ]
-    try:
-        if os.name == "nt":
-            process = subprocess.Popen(
-                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-            )
-        else:
-            process = subprocess.Popen(
-                command,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
-    except FileNotFoundError as exc:
-        raise ToolError("openplc-cli was not found on PATH") from exc
-    except OSError as exc:
-        raise ToolError(f"Could not run openplc-cli: {exc}") from exc
-
-    try:
-        stdout, stderr = process.communicate(timeout=120)
-    except subprocess.TimeoutExpired as exc:
-        _kill(process)
-        raise ToolError("openplc-cli create timed out after 120 seconds") from exc
-
-    if process.returncode != 0:
+    returncode, stdout, stderr = cli.run_cli(command, 120, operation="create")
+    if returncode != 0:
         detail = (stderr or stdout or "").strip()
         raise ToolError(
-            f"openplc-cli create failed with exit code {process.returncode}"
+            f"openplc-cli create failed with exit code {returncode}"
             + (f": {detail[-800:]}" if detail else "")
         )
     if not destination.is_dir() or not (destination / "project.json").is_file():
@@ -246,21 +221,6 @@ def _run_create_cli(
             "openplc-cli create did not produce a recognizable project"
             + (f": {detail[-800:]}" if detail else "")
         )
-
-
-def _kill(process: subprocess.Popen) -> None:
-    with contextlib.suppress(OSError):
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                capture_output=True,
-                check=False,
-                timeout=10,
-            )
-        else:
-            os.killpg(process.pid, signal.SIGKILL)
-    with contextlib.suppress(Exception):
-        process.wait(timeout=5)
 
 
 def create_project(

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import zipfile
 from pathlib import Path
 
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from openplc_engineering_mcp.openplc import lifecycle
+from openplc_engineering_mcp.openplc import cli, lifecycle
 from openplc_engineering_mcp.openplc.lifecycle import (
     clone_project,
     create_project,
@@ -127,10 +128,10 @@ def test_create_project_via_fake_cli(
         return Proc()
 
     monkeypatch.setattr(
-        "openplc_engineering_mcp.openplc.lifecycle._resolve_cli", fake_resolve
+        "openplc_engineering_mcp.openplc.cli.resolve_cli", fake_resolve
     )
     monkeypatch.setattr(
-        "openplc_engineering_mcp.openplc.lifecycle.subprocess.Popen", fake_popen
+        "openplc_engineering_mcp.openplc.cli.subprocess.Popen", fake_popen
     )
 
     result = create_project("CliMade", str(workspace_root), project_type="plc-project")
@@ -466,3 +467,47 @@ def test_clone_rejects_destination_inside_source(workspace_root: Path) -> None:
         clone_project(str(source), str(parent), name="Clone")
 
     assert sorted(source.rglob("*")) == before
+
+
+@pytest.mark.parametrize("timeout", [True, False])
+def test_failed_create_terminates_cli_before_removing_destination(
+    workspace_root: Path, monkeypatch: pytest.MonkeyPatch, timeout: bool,
+) -> None:
+    destination = workspace_root / "Demo"
+    calls: list[str] = []
+
+    class InterruptedProcess:
+        def communicate(self, *, timeout: int) -> tuple[str, str]:
+            (destination / "partial.txt").write_bytes(b"partial")
+            if timeout_error:
+                raise subprocess.TimeoutExpired("openplc-cli", timeout)
+            raise OSError("interrupted CLI wait")
+
+        def wait(self, *, timeout: int) -> int:
+            assert destination.is_dir()
+            calls.append("wait")
+            return -9
+
+        def kill(self) -> None:
+            assert destination.is_dir()
+            calls.append("kill")
+
+    timeout_error = timeout
+
+    def terminate(process: object) -> None:
+        assert destination.is_dir()
+        calls.append("terminate")
+
+    monkeypatch.setattr(cli, "resolve_cli", lambda: "openplc-cli")
+    monkeypatch.setattr(cli.subprocess, "Popen", lambda *args, **kwargs: InterruptedProcess())
+    monkeypatch.setattr(cli, "_terminate_process_tree", terminate)
+
+    if timeout:
+        with pytest.raises(ToolError, match="create timed out after 120 seconds"):
+            create_project("Demo", str(workspace_root))
+    else:
+        with pytest.raises(OSError, match="interrupted CLI wait"):
+            create_project("Demo", str(workspace_root))
+
+    assert calls == ["terminate", "wait", "kill", "wait"]
+    assert not destination.exists()

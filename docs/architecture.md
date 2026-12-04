@@ -23,7 +23,9 @@ OpenPLC Engineering MCP
         |
         +-- datatypes.py --- datatypes/*.dt
         |
-        +-- compiler.py ---- openplc-cli
+        +-- compiler.py ---- compilation and diagnostics
+        |
+        +-- cli.py --------- shared OpenPLC CLI execution
         |
         +-- workspace.py --- authorized roots for lifecycle writes
         |
@@ -146,7 +148,9 @@ Responsible for compiler behavior:
 - capturing non-empty `stderr` lines as diagnostics;
 - keeping the latest diagnostics in process memory per resolved project path.
 
-A separate CLI abstraction is not needed while compilation is the only feature that executes `openplc-cli`.
+### `openplc/cli.py`
+
+Shared CLI resolution, bounded execution, process-tree termination, and interruption handling for compilation and project creation. It does not interpret domain-specific CLI output or mutate project metadata.
 
 ## Dependency direction
 
@@ -168,8 +172,8 @@ openplc.io ─────────► openplc.project
 openplc.pous ──────► openplc.project, openplc.compiler
 openplc.variables ─► openplc.pous, openplc.project
 openplc.datatypes ─► openplc.project
-openplc.compiler ──► openplc.project
-openplc.lifecycle ─► openplc.project, openplc.workspace, openplc.compiler
+openplc.compiler ──► openplc.project, openplc.cli
+openplc.lifecycle ─► openplc.project, openplc.workspace, openplc.compiler, openplc.cli
 openplc.workspace ─► (stdlib only)
 ```
 
