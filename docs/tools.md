@@ -479,7 +479,7 @@ Input:
 - `path: str` — existing parent under an authorized workspace root;
 - `name: str | None` — destination name (default: source name).
 
-Copies recognized current-format engineering files only. `build/`, credentials, and unrecognized sidecar files are not copied. Destination must not exist. Returns the clone identity and relative file list.
+Copies recognized current-format engineering files only. `build/`, credentials, and unrecognized sidecar files are not copied. Libraries require a recognized `library.json`. Destination must not exist or be inside the source project. Returns the clone identity and relative file list.
 
 ## `export_project`
 
@@ -488,7 +488,7 @@ Input:
 - `project_path: str`;
 - `archive_path: str` — new ZIP path under an authorized workspace root.
 
-Writes an MCP current-format project package: ZIP entries are project-relative recognized paths plus `.openplc-mcp-package.json` (`format` `openplc-engineering-mcp/project-package`, `version` `1`, `files` list). This is **not** an official OpenPLC archive, **not** PLCopen XML, and **not** a legacy converter. The archive destination must not exist.
+Writes an MCP current-format project package: ZIP entries are project-relative recognized paths plus `.openplc-mcp-package.json` (`format` `openplc-engineering-mcp/project-package`, `version` `1`, `files` list). This is **not** an official OpenPLC archive, **not** PLCopen XML, and **not** a legacy converter. The archive destination must not exist. Libraries require a recognized `library.json`.
 
 ## `import_project`
 
@@ -498,7 +498,7 @@ Input:
 - `path: str` — existing parent under an authorized workspace root;
 - `name: str | None` — destination name (default: package `meta.name`).
 
-Accepts only the MCP package format above. Rejects absolute or noncanonical paths, traversal, unrecognized files, duplicate or colliding paths, nonregular entries, oversized packages (including manifest bytes), missing `project.json`, manifest/content mismatches, and unsupported formats. Destination must not exist; failed imports remove the partial destination directory. Returns the imported identity and relative file list.
+Accepts only the MCP package format above. Rejects absolute or noncanonical paths, traversal, unrecognized files, duplicate or colliding paths, nonregular entries, oversized packages (including manifest bytes), missing `project.json`, libraries without `library.json`, manifest/content mismatches, and unsupported formats. Destination must not exist; failed imports remove the partial destination directory. Returns the imported identity and relative file list.
 
 ## Workspace roots
 

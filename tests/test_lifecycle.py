@@ -511,3 +511,56 @@ def test_failed_create_terminates_cli_before_removing_destination(
 
     assert calls == ["terminate", "wait", "kill", "wait"]
     assert not destination.exists()
+
+
+@pytest.mark.parametrize("escaping_symlink", [False, True])
+def test_clone_and_export_reject_missing_library_manifest(
+    workspace_root: Path, escaping_symlink: bool,
+) -> None:
+    source = make_project(workspace_root / "Lib", name="Lib", project_type="plc-library")
+    manifest = source / "library.json"
+    manifest.unlink()
+    if escaping_symlink:
+        external = workspace_root / "external.json"
+        external.write_text("{}", encoding="utf-8")
+        try:
+            manifest.symlink_to(external)
+        except OSError:
+            pytest.skip("symlinks are unavailable")
+
+    clone = workspace_root / "Clone"
+    archive = workspace_root / "lib.zip"
+    with pytest.raises(ToolError, match="requires a recognized library.json"):
+        clone_project(str(source), str(workspace_root), name="Clone")
+    with pytest.raises(ToolError, match="requires a recognized library.json"):
+        export_project(str(source), str(archive))
+
+    assert not clone.exists()
+    assert not archive.exists()
+
+
+def test_import_rejects_library_package_without_library_manifest(workspace_root: Path) -> None:
+    archive = workspace_root / "incomplete.zip"
+    _make_package(archive, {"project.json": b'{"meta":{"name":"Lib","type":"plc-library"}}'})
+
+    with pytest.raises(ToolError, match="requires a recognized library.json"):
+        import_project(str(archive), str(workspace_root))
+
+    assert not (workspace_root / "Lib").exists()
+
+
+def test_complete_library_round_trip(workspace_root: Path) -> None:
+    source = make_project(workspace_root / "Lib", name="Lib", project_type="plc-library")
+    archive = workspace_root / "lib.zip"
+    cloned = clone_project(str(source), str(workspace_root), name="Clone")
+    exported = export_project(str(source), str(archive))
+    imported = import_project(str(archive), str(workspace_root), name="Imported")
+
+    assert "library.json" in exported["files"]
+    for result, name in ((cloned, "Clone"), (imported, "Imported")):
+        assert result["type"] == "plc-library"
+        assert result["name"] == name
+        assert "library.json" in result["files"]
+        manifest = json.loads((Path(result["path"]) / "library.json").read_bytes())
+        assert manifest["name"] == name
+        assert manifest["custom"] == {"keep": True}

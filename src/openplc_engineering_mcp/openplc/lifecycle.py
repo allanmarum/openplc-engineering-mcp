@@ -386,10 +386,16 @@ def _stage_library_manifest(
     return payload, info
 
 
-def _recognized_relative_files(root: Path) -> list[Path]:
+def _require_library_manifest(project_type: str, *, present: bool) -> None:
+    if project_type == "plc-library" and not present:
+        raise ToolError("plc-library requires a recognized library.json")
+
+
+def _recognized_relative_files(root: Path, project_type: ProjectType) -> list[Path]:
     files = recognized_project_files(root)
     if root / "project.json" not in files:
         raise ToolError("Source project has no contained project.json")
+    _require_library_manifest(project_type, present=root / "library.json" in files)
     return files
 
 
@@ -407,7 +413,8 @@ def clone_project(
 
     ``path`` is the existing parent directory; the clone is ``path/<name>``.
     Build outputs, credentials, and unrecognized sidecar files are not copied.
-    The destination must not exist. Reading uses normal project preconditions.
+    The destination must not exist or be inside the source. Libraries require
+    a recognized library.json.
     """
     source_root, _, _, _ = load_project_document(project_path)
     with project_operation_lock(source_root):
@@ -416,7 +423,7 @@ def clone_project(
         destination = resolve_new_destination(path, safe_name, label="clone destination")
         if destination.is_relative_to(source_root):
             raise ToolError("Clone destination must be outside the source project")
-        sources = _recognized_relative_files(source_root)
+        sources = _recognized_relative_files(source_root, source_type)
         with _owned_destination(destination):
             try:
                 for src in sources:
@@ -427,7 +434,9 @@ def clone_project(
 
                 _rename_copy(destination, source_type, source_name, safe_name)
                 root, cloned_name, cloned_type, _ = load_project_document(str(destination))
-                files = sorted(_relative_posix(root, item) for item in _recognized_relative_files(root))
+                files = sorted(
+                    _relative_posix(root, item) for item in _recognized_relative_files(root, cloned_type)
+                )
             except (OSError, UnicodeError, json.JSONDecodeError) as exc:
                 raise ToolError(f'Could not write clone destination "{destination}": {exc}') from exc
 
@@ -498,13 +507,15 @@ def export_project(project_path: str, archive_path: str) -> ExportProjectResult:
     paths plus a small manifest), not an official OpenPLC archive. ``build/``
     outputs and unrecognized sidecar files are excluded. The archive
     destination must not exist and must be under an authorized workspace root.
+    Libraries require a recognized library.json.
     """
     root, _, _, _ = load_project_document(project_path)
     destination = resolve_new_file_destination(archive_path, label="export archive")
     entries: list[tuple[str, bytes]] = []
     total = 0
     with project_operation_lock(root):
-        sources = _recognized_relative_files(root)
+        root, _, project_type, _ = load_project_document(str(root))
+        sources = _recognized_relative_files(root, project_type)
         names = [_relative_posix(root, src) for src in sources]
         _check_package_paths([_PACKAGE_MANIFEST, *names])
         for src, rel in zip(sources, names, strict=True):
@@ -561,8 +572,9 @@ def import_project(archive_path: str, path: str, *, name: str | None = None) -> 
 
     Only recognized relative paths from the package are extracted. Absolute
     paths, traversal, oversized entries, and missing ``project.json`` are
-    rejected. The destination directory must not exist and must be under an
-    authorized workspace root. This is not a PLCopen or legacy converter.
+    rejected, as are libraries without library.json. The destination directory
+    must not exist and must be under an authorized workspace root. This is not
+    a PLCopen or legacy converter.
     """
     if not archive_path or not archive_path.strip():
         raise ToolError("archive_path must not be empty")
@@ -626,8 +638,7 @@ def import_project(archive_path: str, path: str, *, name: str | None = None) -> 
     kind = meta.get("type")
     if kind not in _PROJECT_KINDS:
         raise ToolError("Package project.json has unsupported meta.type")
-    if kind == "plc-library" and "library.json" not in files:
-        raise ToolError("Library package has no library.json")
+    _require_library_manifest(kind, present="library.json" in files)
     safe_name = validate_project_name(name if name is not None else package_name)
     destination = resolve_new_destination(path, safe_name, label="import destination")
 
