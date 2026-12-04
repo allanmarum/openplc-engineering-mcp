@@ -184,7 +184,7 @@ def update_project_metadata(
     """Update verified editable project metadata under optimistic concurrency.
 
     ``expected_content_hash`` must be the ``content_hash`` from
-    ``validate_project`` for the current ``project.json`` bytes. ``name``
+    ``validate_project`` for the current metadata revision. ``name``
     updates ``meta.name``. ``version`` and ``description`` update
     ``library.json`` and are accepted only for ``plc-library`` projects.
     The project type is immutable; unknown metadata is preserved. Compilation

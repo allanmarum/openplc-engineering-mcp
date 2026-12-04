@@ -37,7 +37,7 @@ def test_native_cli_version_reports_success() -> None:
     assert result.returncode == 0
     payload = json.loads(result.stdout.strip().splitlines()[-1])
     assert payload.get("ok") is True
-    assert payload.get("version")
+    assert payload.get("version") == "4.4.0"
 
 
 def test_native_create_and_compile_default_project(workspace_root: Path) -> None:

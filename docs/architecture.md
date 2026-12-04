@@ -181,7 +181,7 @@ There are no service, repository, adapter, client, project-version resolver, or 
 
 Most behavior is stateless. Lifecycle operations are stateless aside from filesystem effects. The only current process state is the latest compiler diagnostics stored by `openplc/compiler.py` for each resolved project path. This state is replaced by a later completed compilation of the same project, and dropped when `openplc/pous.py` physically replaces a POU or when a compilation attempt produces no new result; it disappears when the server process stops.
 
-Alongside the diagnostics, `openplc/compiler.py` keeps one lock per resolved project path. `compile_project` (executed as a cancellable async tool whose CLI runs in a worker thread) and `update_pou` hold that lock for their duration, so same-project compilations and POU replacements serialize and the latest completed compilation deterministically owns the stored diagnostics. Read-only tools take no lock, and different projects never share one.
+Alongside the diagnostics, `openplc/compiler.py` keeps one lock per resolved project path. `compile_project` (executed as a cancellable async tool whose CLI runs in a worker thread), `update_pou`, metadata updates, and source snapshots for clone/export hold that lock for their mutations or reads, so same-project operations serialize. Metadata and POU changes invalidate cached diagnostics. Read-only tools take no lock, and different projects never share one.
 
 ## Transport
 

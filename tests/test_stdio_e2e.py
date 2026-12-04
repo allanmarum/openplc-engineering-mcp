@@ -118,7 +118,7 @@ name = args[1]
 path = Path(args[args.index("--path") + 1])
 ptype = args[args.index("--type") + 1] if "--type" in args else "plc-project"
 dest = path / name
-dest.mkdir(parents=True, exist_ok=False)
+dest.mkdir(parents=True, exist_ok="--force" in args)
 (dest / "project.json").write_text(json.dumps({
     "meta": {"name": name, "type": ptype},
     "data": {

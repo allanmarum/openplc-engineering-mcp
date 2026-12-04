@@ -34,7 +34,15 @@ _SOURCE_SUFFIXES = _POU_SOURCE_SUFFIXES | {".json"}
 def load_project_document(
     project_path: str,
 ) -> tuple[Path, str, ProjectType, dict[str, object]]:
-    """Load an OpenPLC project while retaining its parsed project.json document.
+    """Load an OpenPLC project while retaining its parsed project.json document."""
+    root, name, project_type, document, _ = load_project_snapshot(project_path)
+    return root, name, project_type, document
+
+
+def load_project_snapshot(
+    project_path: str,
+) -> tuple[Path, str, ProjectType, dict[str, object], bytes]:
+    """Parse and return the exact bytes from one read of project.json.
 
     Returns:
         The resolved project root, project name, project type, and the parsed project.json
@@ -53,11 +61,12 @@ def load_project_document(
         raise ToolError(f'Project path is not a directory: "{root}"')
 
     project_file = root / "project.json"
-    if not project_file.is_file():
+    if not project_file.is_file() or not is_contained(root, project_file):
         raise ToolError(f'OpenPLC project not recognized: "{root}" does not contain project.json')
 
     try:
-        content = project_file.read_text(encoding="utf-8")
+        raw = project_file.read_bytes()
+        content = raw.decode("utf-8")
     except (OSError, UnicodeError) as exc:
         raise ToolError(f"Could not read project.json: {exc}") from exc
 
@@ -80,7 +89,7 @@ def load_project_document(
     if not isinstance(project_type, str) or project_type not in _PROJECT_TYPES:
         raise ToolError("OpenPLC project not recognized: unsupported project.json meta.type")
 
-    return root, name, cast(ProjectType, project_type), cast(dict[str, object], project)
+    return root, name, cast(ProjectType, project_type), cast(dict[str, object], project), raw
 
 
 def load_project(project_path: str) -> tuple[Path, str, ProjectType]:
@@ -128,27 +137,42 @@ def get_configuration_resource(project: dict[str, object]) -> dict[str, object] 
     return cast(dict[str, object], resource)
 
 
-def validate_project(project_path: str) -> ProjectValidation:
-    """Check the MCP's shallow OpenPLC project preconditions.
-
-    Returns the shallow validation result plus ``content_hash``, the exact-byte
-    SHA-256 token of ``project.json`` required for metadata updates.
-
-    Raises:
-        ToolError: If the project path or required metadata is invalid.
-    """
-    root, name, project_type = load_project(project_path)
+def read_library_metadata(root: Path, project_type: ProjectType) -> bytes | None:
+    """Read the optional library manifest participating in the metadata revision."""
+    if project_type != "plc-library":
+        return None
+    path = root / "library.json"
+    if not path.exists() and not path.is_symlink():
+        return None
+    if not path.is_file() or not is_contained(root, path):
+        raise ToolError("library.json must be a regular file inside the project")
     try:
-        raw = (root / "project.json").read_bytes()
+        return path.read_bytes()
     except OSError as exc:
-        raise ToolError(f"Could not read project.json: {exc}") from exc
-    content_hash = "sha256:" + hashlib.sha256(raw).hexdigest()
+        raise ToolError(f"Could not read library.json: {exc}") from exc
+
+
+def metadata_content_hash(project_raw: bytes, library_raw: bytes | None) -> str:
+    """Hash project bytes; for libraries also bind the manifest with length framing."""
+    digest = hashlib.sha256()
+    if library_raw is not None:
+        digest.update(b"openplc-mcp-library-metadata-v1\0")
+        digest.update(len(project_raw).to_bytes(8, "big"))
+    digest.update(project_raw)
+    if library_raw is not None:
+        digest.update(library_raw)
+    return "sha256:" + digest.hexdigest()
+
+
+def validate_project(project_path: str) -> ProjectValidation:
+    """Check shallow project preconditions and return a metadata revision token."""
+    root, name, project_type, _, raw = load_project_snapshot(project_path)
     return {
         "valid": True,
         "name": name,
         "type": project_type,
         "warnings": [],
-        "content_hash": content_hash,
+        "content_hash": metadata_content_hash(raw, read_library_metadata(root, project_type)),
     }
 
 
@@ -173,7 +197,7 @@ def list_source_files(root: Path, relative_dir: str, suffixes: set[str]) -> list
     a tool error instead of being silently skipped as if absent.
     """
     directory = root / relative_dir
-    if not directory.is_dir():
+    if directory.is_symlink() or not is_contained(root, directory) or not directory.is_dir():
         return []
 
     found: list[Path] = []
@@ -192,27 +216,46 @@ def list_source_files(root: Path, relative_dir: str, suffixes: set[str]) -> list
     return sorted(found)
 
 
-def _recognized_files(root: Path, relative_dir: str, suffixes: set[str]) -> list[str]:
-    return [
-        path.relative_to(root).as_posix() for path in list_source_files(root, relative_dir, suffixes)
+_FIXED_PROJECT_FILES = (
+    "project.json", "library.json", "devices/configuration.json", "devices/pin-mapping.json",
+)
+_PROJECT_FILE_GROUPS = (
+    ("pous/functions", _POU_SOURCE_SUFFIXES),
+    ("pous/function-blocks", _POU_SOURCE_SUFFIXES),
+    ("pous/programs", _POU_SOURCE_SUFFIXES),
+    ("devices/servers", _SOURCE_SUFFIXES),
+    ("devices/remote", _SOURCE_SUFFIXES),
+    ("datatypes", {".dt"}),
+)
+
+
+def is_recognized_project_file(relative: str) -> bool:
+    """Match the same canonical project-relative layout used by inventory and packages."""
+    if relative in _FIXED_PROJECT_FILES:
+        return True
+    return any(
+        relative.startswith(directory + "/") and Path(relative).suffix.lower() in suffixes
+        for directory, suffixes in _PROJECT_FILE_GROUPS
+    )
+
+
+def recognized_project_files(root: Path) -> list[Path]:
+    """Enumerate recognized files without allowing resolved paths outside the project."""
+    files = [
+        root / relative
+        for relative in _FIXED_PROJECT_FILES
+        if (root / relative).is_file() and is_contained(root, root / relative)
     ]
+    for directory, suffixes in _PROJECT_FILE_GROUPS:
+        files.extend(list_source_files(root, directory, suffixes))
+    return sorted(set(files))
 
 
 def get_project_structure(project_path: str) -> ProjectStructure:
     """Inspect the relevant on-disk structure of an OpenPLC Editor project."""
     root, name, project_type = load_project(project_path)
 
-    files = ["project.json"]
-    for relative_path in ("library.json", "devices/configuration.json", "devices/pin-mapping.json"):
-        if (root / relative_path).is_file():
-            files.append(relative_path)
-
-    for relative_dir in ("pous/functions", "pous/function-blocks", "pous/programs"):
-        files.extend(_recognized_files(root, relative_dir, _POU_SOURCE_SUFFIXES))
-
-    files.extend(_recognized_files(root, "devices/servers", _SOURCE_SUFFIXES))
-    files.extend(_recognized_files(root, "devices/remote", _SOURCE_SUFFIXES))
-    files.extend(_recognized_files(root, "datatypes", {".dt"}))
+    files = [path.relative_to(root).as_posix() for path in recognized_project_files(root)]
 
     return {
         "path": str(root),

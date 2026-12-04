@@ -371,7 +371,7 @@ Input:
 
 - `project_path: str`
 
-Returns a successful shallow validation result plus the exact-byte SHA-256 token of `project.json` required by `update_project_metadata`:
+Returns a successful shallow validation result plus the metadata revision required by `update_project_metadata`: SHA-256 of exact `project.json` bytes for PLC projects; for libraries with a manifest, a length-framed SHA-256 of both metadata files.
 
 ```json
 {
@@ -455,7 +455,7 @@ Input:
 - `path: str` — existing parent directory under an authorized workspace root;
 - `project_type: str` — `plc-project` (default) or `plc-library`;
 - `language: str` — `st` (default), `il`, `ld`, `sfc`, or `fbd` (CLI create language for the default POU on PLC projects);
-- `time_interval: str` — default task interval, default `T#20ms`.
+- `time_interval: str` — IEC duration for the default task interval, default `T#20ms`.
 
 Creates `path/name` through the official `openplc-cli create` path. The destination must not already exist. `OPENPLC_MCP_WORKSPACE_ROOTS` must authorize `path`. Returns `name`, `type`, and resolved `path`. Compilation is not triggered. A failed create removes only the destination directory that create itself created.
 
@@ -464,12 +464,12 @@ Creates `path/name` through the official `openplc-cli create` path. The destinat
 Input:
 
 - `project_path: str`;
-- `expected_content_hash: str` — exact `project.json` hash from `validate_project`;
+- `expected_content_hash: str` — metadata revision from `validate_project` (includes `library.json` for libraries);
 - `name: str | None` — updates `meta.name`;
 - `version: str | None` — updates `library.json.version` (`plc-library` only);
 - `description: str | None` — updates `library.json.description` (`plc-library` only).
 
-At least one field is required. The project must be under an authorized workspace root. Stale hashes are rejected without mutation. Unknown metadata keys and non-target files are preserved. The project `type` is immutable. Returns updated identity and a fresh `content_hash`, plus `library` when a library manifest was updated.
+At least one field is required. The project must be under an authorized workspace root. Stale hashes are rejected without mutation. Changed files and their original bytes are staged before replacement; a failed replacement restores earlier writes, and rollback failure is reported explicitly. This is serialized within one server process, not a crash-atomic multi-file transaction or synchronized Editor co-editing. Unknown metadata keys and non-target files are preserved. The project `type` is immutable. Returns updated identity and a fresh `content_hash`, plus `library` when a library manifest was updated.
 
 ## `clone_project`
 
@@ -498,7 +498,7 @@ Input:
 - `path: str` — existing parent under an authorized workspace root;
 - `name: str | None` — destination name (default: package `meta.name`).
 
-Accepts only the MCP package format above. Rejects absolute paths, `..` traversal, null bytes, oversized entries, missing `project.json`, manifest/content mismatches, and unsupported formats. Destination must not exist; failed imports remove the partial destination directory. Returns the imported identity and relative file list.
+Accepts only the MCP package format above. Rejects absolute or noncanonical paths, traversal, unrecognized files, duplicate or colliding paths, nonregular entries, oversized packages (including manifest bytes), missing `project.json`, manifest/content mismatches, and unsupported formats. Destination must not exist; failed imports remove the partial destination directory. Returns the imported identity and relative file list.
 
 ## Workspace roots
 

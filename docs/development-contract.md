@@ -31,7 +31,7 @@ The server exposes the following tools over local stdio through the official MCP
 | `update_pou` | Replace one existing ST POU |
 | `list_variables` | Read-only POU declaration inspection |
 | `list_global_variables` | Read-only resource global-variable inspection |
-| `validate_project` | Read-only shallow checks + `project.json` `content_hash` |
+| `validate_project` | Read-only shallow checks + metadata `content_hash` |
 | `compile_project` | Invoke `openplc-cli`; local build artifacts may be written |
 | `get_diagnostics` | Read-only compiler-diagnostic retrieval |
 | `create_project` | Create `plc-project` or `plc-library` via official CLI |
@@ -74,8 +74,8 @@ Machine-readable pins live in [`environment/validation.json`](https://github.com
 
 - Support only the current OpenPLC Editor project format (see [OpenPLC projects](openplc-projects.md)).
 - Lifecycle writes require authorized roots from `OPENPLC_MCP_WORKSPACE_ROOTS` (`os.pathsep`-separated absolute paths). Unset configuration default-denies create, metadata update, clone, export destination, and import destination operations.
-- Create destinations, clone destinations, and import destinations must not already exist. Export archives must not already exist.
-- `update_project_metadata` requires `expected_content_hash` from `validate_project` for the exact `project.json` bytes. `name` updates `meta.name`. `version` and `description` update `library.json` and are accepted only for `plc-library`. Project type is immutable. Unknown metadata keys are preserved.
+- Create destinations, clone destinations, and import destinations must not already exist. Export archives must not already exist; an exclusive directory claim or no-clobber archive publication enforces this even if another operation races to the destination.
+- `update_project_metadata` requires `expected_content_hash` from `validate_project` for exact `project.json` bytes and, for libraries with a manifest, the length-framed bytes of both metadata files. `name` updates `meta.name`. `version` and `description` update `library.json` and are accepted only for `plc-library`. Project type is immutable. Unknown metadata keys are preserved. Updates are serialized per project, staged before replacement, and restored on partial replacement failure (rollback failure is explicit). This is not a crash-atomic multi-file transaction.
 - Clone/export/import copy only recognized current-format engineering files (`project.json`, `library.json`, `pous/**`, `datatypes/**`, `devices/**` as recognized by the structure tool). `build/`, credentials, and unrecognized sidecar files are not included. The ZIP package format is documented in [MCP tools](tools.md); it is **not** an official OpenPLC archive and **not** a legacy converter.
 - Project deletion is not an implicit lifecycle operation and is not exposed.
 - Compilation remains a separate explicit operation. Persistence success ≠ compiler acceptance ≠ runtime behavior.

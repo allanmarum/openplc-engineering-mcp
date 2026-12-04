@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import zipfile
 from pathlib import Path
 
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
+from openplc_engineering_mcp.openplc import lifecycle
 from openplc_engineering_mcp.openplc.lifecycle import (
     clone_project,
     create_project,
@@ -138,6 +140,8 @@ def test_create_project_via_fake_cli(
     assert calls and calls[0][1] == "create"
     assert "--type" in calls[0]
     assert "plc-project" in calls[0]
+    assert "--time=T#20ms" in calls[0]
+    assert "--force" in calls[0]
 
 
 def test_update_project_metadata_name_and_stale_hash(
@@ -275,3 +279,164 @@ def test_clone_rejects_existing_destination(workspace_root: Path) -> None:
     (workspace_root / "Clone").mkdir()
     with pytest.raises(ToolError, match="already exists"):
         clone_project(str(source), str(workspace_root), name="Clone")
+
+
+def test_create_rejects_cli_option_in_interval(workspace_root: Path) -> None:
+    with pytest.raises(ToolError, match="IEC duration"):
+        create_project("Demo", str(workspace_root), time_interval="--force")
+    assert not list(workspace_root.iterdir())
+
+
+def test_create_losing_destination_race_preserves_other_project(
+    workspace_root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = lifecycle.resolve_new_destination
+
+    def competing_create(*args, **kwargs):  # type: ignore[no-untyped-def]
+        destination = original(*args, **kwargs)
+        destination.mkdir()
+        (destination / "keep.txt").write_text("other project", encoding="utf-8")
+        return destination
+
+    monkeypatch.setattr(lifecycle, "resolve_new_destination", competing_create)
+    with pytest.raises(ToolError, match="Could not create destination"):
+        create_project("Demo", str(workspace_root))
+    assert (workspace_root / "Demo" / "keep.txt").read_text(encoding="utf-8") == "other project"
+
+
+def test_failed_create_removes_only_owned_directory(
+    workspace_root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_create(*args):  # type: ignore[no-untyped-def]
+        destination = args[-1]
+        assert destination.is_dir()
+        (destination / "partial.txt").write_bytes(b"partial")
+        raise ToolError("native failure")
+
+    monkeypatch.setattr(lifecycle, "_run_create_cli", fail_create)
+    with pytest.raises(ToolError, match="native failure"):
+        create_project("Demo", str(workspace_root))
+    assert not (workspace_root / "Demo").exists()
+
+
+def test_library_revision_rejects_stale_library_only_update(workspace_root: Path) -> None:
+    project = make_project(workspace_root / "Lib", project_type="plc-library")
+    project_raw = (project / "project.json").read_bytes()
+    before = validate_project(str(project))["content_hash"]
+    assert before is not None
+    changed = update_project_metadata(str(project), before, version="1.0.0")
+    assert changed["content_hash"] != before
+    assert (project / "project.json").read_bytes() == project_raw
+    assert validate_project(str(project))["content_hash"] == changed["content_hash"]
+    with pytest.raises(ToolError, match="changed since"):
+        update_project_metadata(str(project), before, description="stale")
+    assert json.loads((project / "library.json").read_bytes())["version"] == "1.0.0"
+
+
+def test_library_update_rolls_back_first_file_if_second_fails(
+    workspace_root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = make_project(workspace_root / "Lib", project_type="plc-library")
+    before = {name: (project / name).read_bytes() for name in ("project.json", "library.json")}
+    revision = validate_project(str(project))["content_hash"]
+    assert revision is not None
+    replace = os.replace
+
+    def fail_project(source, target):  # type: ignore[no-untyped-def]
+        if Path(target).name == "project.json":
+            raise OSError("injected replacement failure")
+        replace(source, target)
+
+    monkeypatch.setattr(lifecycle.os, "replace", fail_project)
+    with pytest.raises(ToolError, match="Could not update project metadata"):
+        update_project_metadata(str(project), revision, name="Renamed", version="1.0.0")
+    assert {name: (project / name).read_bytes() for name in before} == before
+    assert not list(project.glob(".project.json.*"))
+    assert not list(project.glob(".library.json.*"))
+
+
+def test_clone_export_exclude_external_parent_symlink(workspace_root: Path) -> None:
+    source = make_project(workspace_root / "Source")
+    outside = workspace_root / "Outside"
+    outside.mkdir()
+    (outside / "configuration.json").write_bytes(b"outside")
+    try:
+        (source / "devices").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlinks are unavailable")
+    clone = clone_project(str(source), str(workspace_root), name="Clone")
+    assert "devices/configuration.json" not in clone["files"]
+    archive = workspace_root / "export.zip"
+    result = export_project(str(source), str(archive))
+    assert "devices/configuration.json" not in result["files"]
+    with zipfile.ZipFile(archive) as bundle:
+        assert "devices/configuration.json" not in bundle.namelist()
+
+
+def test_export_losing_destination_race_never_replaces_archive(
+    workspace_root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = make_project(workspace_root / "Source")
+    archive = workspace_root / "export.zip"
+    link = os.link
+
+    def competing_export(src, dst):  # type: ignore[no-untyped-def]
+        Path(dst).write_bytes(b"other export")
+        link(src, dst)
+
+    monkeypatch.setattr(lifecycle.os, "link", competing_export)
+    with pytest.raises(ToolError, match="Could not write export archive"):
+        export_project(str(source), str(archive))
+    assert archive.read_bytes() == b"other export"
+    assert not list(workspace_root.glob(".export.zip.*"))
+
+
+def _make_package(path: Path, extra: dict[str, bytes]) -> None:
+    entries = {"project.json": b'{"meta":{"name":"Demo","type":"plc-project"}}', **extra}
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr(
+            ".openplc-mcp-package.json",
+            json.dumps({
+                "format": "openplc-engineering-mcp/project-package",
+                "version": 1,
+                "files": list(entries),
+            }),
+        )
+        for name, raw in entries.items():
+            bundle.writestr(name, raw)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"build/ignored.o": b"not engineering"},
+        {"notes.txt": b"not engineering"},
+        {"pous/programs/main.st": b"a", "pous/programs/MAIN.st": b"b"},
+        {"pous/programs/main.st": b"a", "pous/programs/main.st/other.st": b"b"},
+        {"pous/programs/./main.st": b"a"},
+    ],
+)
+def test_import_rejects_unrecognized_or_colliding_entries(
+    workspace_root: Path, extra: dict[str, bytes],
+) -> None:
+    archive = workspace_root / "bad.zip"
+    _make_package(archive, extra)
+    with pytest.raises(ToolError, match="unrecognized|collision|colliding|noncanonical"):
+        import_project(str(archive), str(workspace_root))
+    assert not (workspace_root / "Demo").exists()
+
+
+def test_import_checks_manifest_limit_before_reading(
+    workspace_root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archive = workspace_root / "bad.zip"
+    _make_package(archive, {})
+    monkeypatch.setattr(lifecycle, "_MAX_PACKAGE_ENTRY_BYTES", 64)
+
+    def unexpected_read(*args, **kwargs):  # type: ignore[no-untyped-def]
+        pytest.fail("oversized manifest was decompressed")
+
+    monkeypatch.setattr(zipfile.ZipFile, "read", unexpected_read)
+    with pytest.raises(ToolError, match="entry is too large"):
+        import_project(str(archive), str(workspace_root))
+    assert not (workspace_root / "Demo").exists()
