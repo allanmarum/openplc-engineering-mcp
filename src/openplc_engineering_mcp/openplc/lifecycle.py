@@ -317,8 +317,9 @@ def update_project_metadata(
 ) -> UpdateProjectMetadataResult:
     """Update verified editable project metadata under optimistic concurrency.
 
-    ``expected_content_hash`` must match the metadata revision from validate_project. ``name`` updates ``meta.name``. ``version`` and
-    ``description`` update ``library.json`` and are rejected for projects
+    ``expected_content_hash`` must match the metadata revision from validate_project.
+    ``name`` updates ``meta.name``. ``version`` and ``description`` update
+    ``library.json`` and are rejected for projects
     without a library manifest. Unknown metadata and non-target files are
     preserved. The project type is immutable.
     """
@@ -330,6 +331,8 @@ def update_project_metadata(
     safe_name = validate_project_name(name) if name is not None else None
     if version is not None and not version.strip():
         raise ToolError("version must not be empty")
+    if description is not None and not description.strip():
+        raise ToolError("description must not be empty")
 
     if not project_path.strip():
         raise ToolError("project_path must not be empty")
