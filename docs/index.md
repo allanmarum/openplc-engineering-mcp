@@ -107,7 +107,7 @@ The implementation is intentionally small and organized by domain responsibility
 | `tests/test_variables.py` | POU and resource-level global variable inspection tests |
 | `tests/test_datatypes.py` | Project-defined data-type inspection tests |
 | `tests/test_lifecycle.py` | Metadata, clone, export, import, and create policy tests |
-| `tests/test_lifecycle_native.py` | Native openplc-cli create/compile evidence when available |
+| `tests/test_lifecycle_native.py` | Native openplc-cli create/compile evidence for the pinned Runtime v4 target when available |
 | `tests/test_workspace.py` | Authorized workspace root policy tests |
 | `tests/test_compiler.py` | Compiler and diagnostics behavior tests |
 | `pyproject.toml` | Package metadata, dependencies, scripts, linting, and type-checking configuration |

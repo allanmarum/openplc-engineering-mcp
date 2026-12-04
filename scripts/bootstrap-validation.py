@@ -212,7 +212,9 @@ def prepare(root: Path, allow_host: bool, no_sandbox: bool) -> None:
         env,
         evidence,
     )
-    # Exercise lifecycle tools against this same pinned native CLI, not a substitute.
+    # Exercise lifecycle tools against this same pinned native CLI and the
+    # validation target from environment/validation.json, not a substitute and
+    # not the CLI create default (OpenPLC Simulator) board.
     native_result = run(
         [
             str(root / "mcp-venv" / "bin" / "python"),

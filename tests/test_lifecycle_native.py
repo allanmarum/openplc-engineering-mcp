@@ -19,6 +19,8 @@ pytestmark = pytest.mark.skipif(
     reason="openplc-cli not available on PATH for native lifecycle evidence",
 )
 
+_VALIDATION_PINS = Path(__file__).resolve().parents[1] / "environment" / "validation.json"
+
 
 @pytest.fixture
 def workspace_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -26,6 +28,30 @@ def workspace_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root.mkdir()
     monkeypatch.setenv("OPENPLC_MCP_WORKSPACE_ROOTS", str(root))
     return root
+
+
+def _validation_target() -> str:
+    pins = json.loads(_VALIDATION_PINS.read_text(encoding="utf-8"))
+    target = pins["openplc"]["target"]
+    assert isinstance(target, str) and target
+    return target
+
+
+def _select_validation_target(project_path: str) -> str:
+    """Point the created project at the pinned compile-only validation target.
+
+    ``openplc-cli create`` writes the schema default board (``OpenPLC Simulator``).
+    D1 qualification is compile-only against ``environment/validation.json``
+    ``openplc.target`` (``OpenPLC Runtime v4``), matching
+    ``scripts/verify-validation-environment.py``. Simulator is not part of the
+    qualified baseline and need not compile on the Ubuntu validation host.
+    """
+    target = _validation_target()
+    device = Path(project_path) / "devices" / "configuration.json"
+    configuration = json.loads(device.read_text(encoding="utf-8"))
+    configuration["deviceBoard"] = target
+    device.write_text(json.dumps(configuration, indent=2) + "\n", encoding="utf-8")
+    return target
 
 
 def test_native_cli_version_reports_success() -> None:
@@ -46,15 +72,22 @@ def test_native_create_and_compile_default_project(workspace_root: Path) -> None
     validated = validate_project(project_path)
     assert validated["valid"] is True
     assert validated["type"] == "plc-project"
+    target = _select_validation_target(project_path)
     overview = get_project_overview(project_path)
     assert overview["pous"]["programs"]
     assert "project.json" in overview["files"]
+    io = overview["io"]
+    assert io is not None
+    assert io["device_board"] == target
 
     compile_result = compile_project(project_path)
-    # Native compile of a default CLI-created project must succeed for the
-    # configured target on this host.
+    # Native compile of a CLI-created project must succeed for the pinned
+    # validation target on this host.
     assert compile_result["success"] is True, compile_result
     assert compile_result["exit_code"] == 0
+    output = compile_result["output"]
+    assert isinstance(output, dict), compile_result
+    assert output.get("target") == target
 
 
 def test_native_create_library(workspace_root: Path) -> None:

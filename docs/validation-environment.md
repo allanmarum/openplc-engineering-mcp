@@ -105,6 +105,8 @@ Bootstrap invokes `scripts/verify-validation-environment.py` with the new virtua
 9. a syntax-error failure and recovery at a path with spaces and accented characters;
 10. materialized C++ and Runtime v4 bundle artifacts.
 
+After the smoke report, bootstrap also runs `tests/test_lifecycle_native.py` against the same pinned CLI. Those tests create a project through `create_project`, select `environment/validation.json` `openplc.target` (`OpenPLC Runtime v4`) as `deviceBoard`, and compile through MCP. The CLI create default board is `OpenPLC Simulator`; Simulator is not part of this qualification baseline and is not required to compile on the Ubuntu validation host.
+
 Evidence is written under `<root>/evidence/`:
 
 - `validation-pins.json`: the input manifest;
