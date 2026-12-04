@@ -1,0 +1,99 @@
+# Expanded development contract
+
+Contract series: **D1**, established on **2026-11-17**.
+
+This is the **development** contract for the expanded OpenPLC Engineering MCP series. It is not a qualified release announcement and does not replace or mutate [release contract revision 1](release-contract.md). Revision 1 and its research-release evidence remain frozen in version control under their original source revision.
+
+## Relationship to revision 1
+
+| Item | Revision 1 (research release) | Development series D1 |
+| --- | --- | --- |
+| Status | Frozen scope for the thirteen-tool research interface | Evolving development surface |
+| Tool count | Exactly thirteen | Eighteen (thirteen prior + five lifecycle) |
+| OpenPLC pin | `f0bb418b9c3419e573dece4222558570f6a31378` (4.2.12) | `cc4b3bf874628deae0cdf71bc1ac20ec18ee342a` (v4.4.0) |
+| Qualified release claim | Qualification criteria defined; do not relabel development work as that release | No qualified-release claim |
+
+Historical qualification records and experiment evidence that cite revision 1 stay tied to that commit. Do not rewrite them to point at D1.
+
+## Public tool surface (D1)
+
+The server exposes the following tools over local stdio through the official MCP Python SDK. Detailed parameters, return schemas, errors, and operation semantics remain in [MCP tools](tools.md).
+
+| Tool | Permitted effect |
+| --- | --- |
+| `get_project_overview` | Read-only engineering summary |
+| `get_project_structure` | Read-only recognized artifact inventory |
+| `list_pous` | Read-only POU discovery |
+| `list_datatypes` | Read-only project-defined type inspection |
+| `get_execution_configuration` | Read-only Tasks and Program Instances |
+| `get_io_configuration` | Read-only active-board physical I/O inspection |
+| `read_pou` | Read-only source and exact-byte hash |
+| `update_pou` | Replace one existing ST POU |
+| `list_variables` | Read-only POU declaration inspection |
+| `list_global_variables` | Read-only resource global-variable inspection |
+| `validate_project` | Read-only shallow checks + `project.json` `content_hash` |
+| `compile_project` | Invoke `openplc-cli`; local build artifacts may be written |
+| `get_diagnostics` | Read-only compiler-diagnostic retrieval |
+| `create_project` | Create `plc-project` or `plc-library` via official CLI |
+| `update_project_metadata` | Update verified metadata under optimistic concurrency |
+| `clone_project` | Copy recognized current-format content to a new directory |
+| `export_project` | Write an MCP current-format ZIP package |
+| `import_project` | Read an MCP package into a new directory |
+
+The discovery assertion in `tests/test_server.py` must match this exact set. Adding, removing, or renaming a tool requires an explicit contract revision of this document (D1 → D2, …).
+
+## Upstream baseline (D1)
+
+| Component | D1 pin |
+| --- | --- |
+| OpenPLC Editor / CLI | tag `v4.4.0`, commit `cc4b3bf874628deae0cdf71bc1ac20ec18ee342a`, source version 4.4.0 |
+| package-lock SHA-256 | `fb3943fd0d0f2652c281c915421fb0b8ec6c549ca2ad802dca8c405e3f78a823` |
+| STruC++ | 0.8.1 |
+| Electron (bootstrap archive) | 37.10.3 |
+| Bundled Arduino CLI | 1.4.1 (same blob as revision 1) |
+| Validation target | `OpenPLC Runtime v4`, compile-only (unchanged) |
+
+Machine-readable pins live in [`environment/validation.json`](https://github.com/allanmarum/openplc-engineering-mcp/blob/main/environment/validation.json), including the recorded candidate comparison. A later pin change requires an explicit contract revision, full compatibility requalification, and updated evidence — not an opportunistic dependency bump.
+
+### Capability recording (D1)
+
+| Capability | Status |
+| --- | --- |
+| Native project/POU persistence (current format) | Native (CLI create + Editor serializers) |
+| Variable declarations and named GVLs | Native in Editor; GVL inspection still outside tools |
+| Custom types (`.dt`) | Native |
+| Tasks and Program Instances | Native |
+| Built-in/optional library references | Native project field; not yet a dedicated tool |
+| Device and I/O configuration | Native |
+| Compilation | Native (`openplc-cli compile`) |
+| Upload / runtime lifecycle / debug | Native in CLI; **not yet exposed** as MCP tools |
+| Project create / metadata / clone / package import-export | Native via D1 MCP lifecycle tools |
+| Detailed POU language matrix | Deferred to PR 02 |
+
+## Workspace and mutation boundary (D1)
+
+- Support only the current OpenPLC Editor project format (see [OpenPLC projects](openplc-projects.md)).
+- Lifecycle writes require authorized roots from `OPENPLC_MCP_WORKSPACE_ROOTS` (`os.pathsep`-separated absolute paths). Unset configuration default-denies create, metadata update, clone, export destination, and import destination operations.
+- Create destinations, clone destinations, and import destinations must not already exist. Export archives must not already exist.
+- `update_project_metadata` requires `expected_content_hash` from `validate_project` for the exact `project.json` bytes. `name` updates `meta.name`. `version` and `description` update `library.json` and are accepted only for `plc-library`. Project type is immutable. Unknown metadata keys are preserved.
+- Clone/export/import copy only recognized current-format engineering files (`project.json`, `library.json`, `pous/**`, `datatypes/**`, `devices/**` as recognized by the structure tool). `build/`, credentials, and unrecognized sidecar files are not included. The ZIP package format is documented in [MCP tools](tools.md); it is **not** an official OpenPLC archive and **not** a legacy converter.
+- Project deletion is not an implicit lifecycle operation and is not exposed.
+- Compilation remains a separate explicit operation. Persistence success ≠ compiler acceptance ≠ runtime behavior.
+- POU mutation boundary from revision 1 (`update_pou` ST-only, identity immutable, optimistic concurrency) is unchanged.
+
+## Platform support
+
+D1 retains the revision 1 qualification host baseline for environment recipes: Ubuntu 24.04 LTS x86_64, CPython 3.12.14, uv 0.13.6, local stdio. Windows hosts with a local `openplc-cli` may run native create/compile evidence for development, but do not alone establish the Ubuntu release baseline. Extending the supported baseline requires evidence and a contract revision.
+
+## Development completion evidence (D1)
+
+This series is complete for a given PR only when that PR records PASS/FAIL/BLOCKED/NATIVE_UNSUPPORTED for each of its acceptance items with commands, commits, and observed results. Unit tests with a substituted compiler do not replace native create/compile evidence when those are acceptance items. Offline lifecycle slices must still prove native persistence and compiler behavior for create/compile; runtime online slices are out of scope until a later PR.
+
+## Extension policy
+
+1. Add a tool only when it exposes a real PLC engineering operation with domain value.
+2. Prefer extending an existing tool when the operation is already covered.
+3. Retain prior tool semantics when possible; document intentional changes.
+4. Update this contract and the exact discovery manifest in the same PR as any public surface change.
+5. Preserve revision 1 and this document’s predecessors through version control; do not relabel development contracts as qualified releases.
+6. Update the environment/compatibility record with exact revisions and hashes, not a moving branch name.

@@ -10,7 +10,7 @@ The project uses the official Model Context Protocol Python SDK and stdio transp
 
 Requirements: Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 
-The release support baseline is Ubuntu 24.04 LTS x86_64 with CPython 3.12.14. The [release contract](docs/release-contract.md) freezes the thirteen-tool interface and defines the evidence required before the release can be declared complete.
+The release support baseline is Ubuntu 24.04 LTS x86_64 with CPython 3.12.14. [Release contract revision 1](docs/release-contract.md) freezes the thirteen-tool research interface. The current development surface is [development contract D1](docs/development-contract.md).
 
 ```bash
 git clone https://github.com/allanmarum/openplc-engineering-mcp.git
@@ -40,10 +40,15 @@ uv run pytest
 - `validate_project`
 - `compile_project`
 - `get_diagnostics`
+- `create_project`
+- `update_project_metadata`
+- `clone_project`
+- `export_project`
+- `import_project`
 
 `get_project_overview` provides an engineering navigation map; `get_project_structure` inventories recognized physical artifacts. Use specialized inspection tools for details.
 
-Inspection tools are read-only. `update_pou` replaces the complete content of one existing Structured Text POU with optimistic-concurrency and atomic-write protection. `compile_project` is a local write operation that requires `openplc-cli` on `PATH`.
+Inspection tools are read-only. `update_pou` replaces one Structured Text POU with optimistic concurrency. Lifecycle tools create, update metadata, clone, export, and import current-format projects under `OPENPLC_MCP_WORKSPACE_ROOTS`. `compile_project` requires `openplc-cli` on `PATH`.
 
 ## Documentation
 
@@ -53,12 +58,12 @@ The source documentation remains in [`docs/`](docs/) and [`docs/index.md`](docs/
 
 ## Compatibility
 
-The frozen OpenPLC Editor/CLI revision is [`f0bb418b9c3419e573dece4222558570f6a31378`](https://github.com/Autonomy-Logic/openplc-editor/tree/f0bb418b9c3419e573dece4222558570f6a31378), source version 4.2.12. Follow the [reproducible validation recipe](docs/validation-environment.md) for its installation, exact compiler dependencies, Runtime v4 compile-only target, and two independent clean-environment checks.
+Development contract D1 pins OpenPLC Editor/CLI to tag [`v4.4.0`](https://github.com/Autonomy-Logic/openplc-editor/tree/v4.4.0) / commit `cc4b3bf874628deae0cdf71bc1ac20ec18ee342a`, source version 4.4.0. Revision 1 historically used `f0bb418b9c3419e573dece4222558570f6a31378` (4.2.12). Follow the [reproducible validation recipe](docs/validation-environment.md) for its installation, exact compiler dependencies, Runtime v4 compile-only target, and two independent clean-environment checks.
 
 See [OpenPLC projects](docs/openplc-projects.md) for the current-format boundary. Legacy conversion remains outside the supported scope.
 
 ## Scope
 
-The current version focuses on project, execution-configuration, physical I/O, POU, data-type, and variable inspection and shallow project validation, plus complete-content replacement of existing Structured Text POUs and compilation delegated to `openplc-cli`. POU creation/deletion/renaming, writes to other POU languages, data-type modification, resource-configuration modification, deployment, runtime control, variable forcing, authentication, HTTP transport, and generic shell/filesystem tools are not implemented.
+The current version covers inspection and shallow validation, Structured Text POU replacement, compilation via `openplc-cli`, and the D1 project lifecycle (create, metadata, clone, package export/import) under authorized workspace roots. POU creation/deletion/renaming, writes to other POU languages, data-type modification, resource-configuration modification, deployment, runtime control, variable forcing, authentication, HTTP transport, and generic shell/filesystem tools are not implemented.
 
 See [`docs/scope.md`](docs/scope.md) for the current boundary.

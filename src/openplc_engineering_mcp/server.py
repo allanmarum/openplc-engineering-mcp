@@ -1,6 +1,7 @@
 """MCP tool registration and stdio server entry point."""
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from openplc_engineering_mcp.openplc.compiler import CompileResult
@@ -14,6 +15,20 @@ from openplc_engineering_mcp.openplc.execution import (
 )
 from openplc_engineering_mcp.openplc.io import IOConfiguration
 from openplc_engineering_mcp.openplc.io import get_io_configuration as inspect_io_configuration
+from openplc_engineering_mcp.openplc.lifecycle import (
+    CloneProjectResult,
+    CreateProjectResult,
+    ExportProjectResult,
+    ImportProjectResult,
+    UpdateProjectMetadataResult,
+)
+from openplc_engineering_mcp.openplc.lifecycle import clone_project as clone_openplc_project
+from openplc_engineering_mcp.openplc.lifecycle import create_project as create_openplc_project
+from openplc_engineering_mcp.openplc.lifecycle import export_project as export_openplc_project
+from openplc_engineering_mcp.openplc.lifecycle import import_project as import_openplc_project
+from openplc_engineering_mcp.openplc.lifecycle import (
+    update_project_metadata as update_openplc_project_metadata,
+)
 from openplc_engineering_mcp.openplc.overview import ProjectOverview
 from openplc_engineering_mcp.openplc.overview import get_project_overview as inspect_project_overview
 from openplc_engineering_mcp.openplc.pous import PouContent, PouInfo, UpdatePouResult
@@ -130,6 +145,94 @@ async def compile_project(project_path: str) -> CompileResult:
 def get_diagnostics(project_path: str) -> list[str]:
     """Return diagnostics from the project's most recent completed compilation."""
     return read_compile_diagnostics(project_path)
+
+
+@mcp.tool(annotations=_LOCAL_WRITE)
+def create_project(
+    name: str,
+    path: str,
+    project_type: str = "plc-project",
+    language: str = "st",
+    time_interval: str = "T#20ms",
+) -> CreateProjectResult:
+    """Create a new OpenPLC project or library under an authorized workspace root.
+
+    ``path`` is the existing parent directory; the project directory is
+    ``path/name`` and must not already exist. ``project_type`` is
+    ``plc-project`` or ``plc-library``. Creation uses the official openplc-cli
+    create path. Compilation is not triggered.
+    """
+    if project_type not in ("plc-project", "plc-library"):
+        raise ToolError("project_type must be plc-project or plc-library")
+    return create_openplc_project(
+        name=name,
+        path=path,
+        project_type=project_type,  # type: ignore[arg-type]
+        language=language,
+        time_interval=time_interval,
+    )
+
+
+@mcp.tool(annotations=_LOCAL_WRITE)
+def update_project_metadata(
+    project_path: str,
+    expected_content_hash: str,
+    name: str | None = None,
+    version: str | None = None,
+    description: str | None = None,
+) -> UpdateProjectMetadataResult:
+    """Update verified editable project metadata under optimistic concurrency.
+
+    ``expected_content_hash`` must be the ``content_hash`` from
+    ``validate_project`` for the current ``project.json`` bytes. ``name``
+    updates ``meta.name``. ``version`` and ``description`` update
+    ``library.json`` and are accepted only for ``plc-library`` projects.
+    The project type is immutable; unknown metadata is preserved. Compilation
+    is not triggered.
+    """
+    return update_openplc_project_metadata(
+        project_path,
+        expected_content_hash,
+        name=name,
+        version=version,
+        description=description,
+    )
+
+
+@mcp.tool(annotations=_LOCAL_WRITE)
+def clone_project(project_path: str, path: str, name: str | None = None) -> CloneProjectResult:
+    """Clone recognized current-format engineering content to a new directory.
+
+    ``path`` is the existing parent directory under an authorized workspace
+    root; the clone is ``path/<name>`` (default: the source project name) and
+    must not already exist. Build outputs and unrecognized sidecar files are
+    not copied. Compilation is not triggered.
+    """
+    return clone_openplc_project(project_path, path, name=name)
+
+
+@mcp.tool(annotations=_LOCAL_WRITE)
+def export_project(project_path: str, archive_path: str) -> ExportProjectResult:
+    """Export recognized current-format engineering files to an MCP ZIP package.
+
+    The package is a bounded current-format project package (ZIP of relative
+    paths plus a small manifest), not an official OpenPLC archive and not a
+    legacy converter. ``build/`` outputs are excluded. The archive destination
+    must not exist and must be under an authorized workspace root.
+    """
+    return export_openplc_project(project_path, archive_path)
+
+
+@mcp.tool(annotations=_LOCAL_WRITE)
+def import_project(archive_path: str, path: str, name: str | None = None) -> ImportProjectResult:
+    """Import an MCP current-format project package into a new directory.
+
+    Only recognized relative paths are extracted. Traversal, absolute paths,
+    oversized entries, and packages without ``project.json`` are rejected. The
+    destination must not exist and must be under an authorized workspace root.
+    This is not a PLCopen or legacy converter.
+    """
+    return import_openplc_project(archive_path, path, name=name)
 
 
 def main() -> None:

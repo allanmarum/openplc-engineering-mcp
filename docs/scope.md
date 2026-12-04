@@ -2,9 +2,9 @@
 
 ## Current implementation
 
-The project is an experimental MCP server for local OpenPLC engineering operations. Its research-release delivery scope is frozen to the thirteen tools in [release contract revision 1](release-contract.md). That contract also defines platform support and completion criteria; freezing the scope does not assert that release qualification is complete.
+The project is an experimental MCP server for local OpenPLC engineering operations. [Release contract revision 1](release-contract.md) freezes the thirteen-tool research interface. The current development surface is the eighteen-tool [development contract D1](development-contract.md), which adds project lifecycle operations. Neither document asserts that release qualification is complete.
 
-Project, execution-configuration, physical-I/O, data-type, POU, variable, and diagnostic inspection is read-only. The only local write-capable operations are `update_pou`, which atomically replaces one existing Structured Text POU file, and compilation, which is delegated to the authoritative `openplc-cli`.
+Project, execution-configuration, physical-I/O, data-type, POU, variable, and diagnostic inspection is read-only. Local write-capable operations are `update_pou`, compilation, and the D1 lifecycle tools (`create_project`, `update_project_metadata`, `clone_project`, `export_project`, `import_project`). Lifecycle writes require authorized workspace roots.
 
 ## Project format
 
@@ -31,7 +31,7 @@ The MCP does not detect, convert, or normalize historical project versions. A le
 
 ## OpenPLC Editor compatibility
 
-The research-release environment fixes OpenPLC Editor/CLI to commit `f0bb418b9c3419e573dece4222558570f6a31378` (source version 4.2.12). It includes native POU files, `.dt` persistence, and the headless CLI required by the server. The [validation environment](validation-environment.md) defines how to install and verify that exact source revision.
+Revision 1 froze OpenPLC Editor/CLI at commit `f0bb418b9c3419e573dece4222558570f6a31378` (source version 4.2.12). Development contract D1 selects tag `v4.4.0` / commit `cc4b3bf874628deae0cdf71bc1ac20ec18ee342a` (source version 4.4.0); see [`development-contract.md`](development-contract.md) and `environment/validation.json`. It includes native POU files, `.dt` persistence, and the headless CLI required by the server. The [validation environment](validation-environment.md) defines how to install and verify that exact source revision.
 
 Detailed project-format behavior remains in [OpenPLC projects](openplc-projects.md).
 
@@ -52,7 +52,10 @@ The implementation currently covers:
 - resource-level global variable inspection;
 - CLI compilation;
 - process-local compiler diagnostics;
-- stdio MCP transport.
+- stdio MCP transport;
+- official-CLI project/library creation under authorized roots;
+- verified project metadata updates with optimistic concurrency;
+- recognized-file clone, MCP package export, and MCP package import under authorized roots.
 
 ## Not implemented yet
 
@@ -60,7 +63,7 @@ The current server does not provide:
 
 - POU creation, deletion, renaming, type conversion, or language conversion;
 - writes to POUs in languages other than Structured Text;
-- project, execution, device, data-type, or resource-level configuration modification;
+- project, execution, device, data-type, or resource-level configuration modification (except verified project/library metadata fields);
 - data-type creation, modification, deletion, or recursive resolution;
 - built-in IEC or OpenPLC library data-type discovery;
 - standalone variable creation or modification tools (POU-local declarations can change through complete ST POU replacement);
@@ -69,6 +72,8 @@ The current server does not provide:
 - communication configuration or protocol-specific device inspection;
 - remote-device inspection;
 - deployment or upload;
+- project deletion;
+- named GVL tools;
 - controller start/stop;
 - runtime or debug sessions;
 - live runtime execution or I/O state;
@@ -94,7 +99,7 @@ The MCP should not become:
 
 ## Expansion rule
 
-Changing the frozen tool set, supported project representation, or mutation boundary requires an explicit revision of the [release contract](release-contract.md). Compatible fixes and validation work within that boundary do not expand the scope.
+Changing the public tool set, supported project representation, or mutation boundary requires an explicit revision of the active contract ([development contract](development-contract.md) for D1+ work; [release contract](release-contract.md) remains frozen at revision 1). Compatible fixes and validation work within that boundary do not expand the scope.
 
 Before adding a capability, ask:
 

@@ -1,0 +1,64 @@
+"""Native openplc-cli create/compile evidence when the real CLI is available."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from openplc_engineering_mcp.openplc.compiler import compile_project
+from openplc_engineering_mcp.openplc.lifecycle import create_project
+from openplc_engineering_mcp.openplc.overview import get_project_overview
+from openplc_engineering_mcp.openplc.project import validate_project
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("openplc-cli") is None,
+    reason="openplc-cli not available on PATH for native lifecycle evidence",
+)
+
+
+@pytest.fixture
+def workspace_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "native-ws"
+    root.mkdir()
+    monkeypatch.setenv("OPENPLC_MCP_WORKSPACE_ROOTS", str(root))
+    return root
+
+
+def test_native_cli_version_reports_success() -> None:
+    executable = shutil.which("openplc-cli")
+    assert executable is not None
+    result = subprocess.run(
+        [executable, "--version"], capture_output=True, text=True, timeout=60, check=False
+    )
+    assert result.returncode == 0
+    payload = json.loads(result.stdout.strip().splitlines()[-1])
+    assert payload.get("ok") is True
+    assert payload.get("version")
+
+
+def test_native_create_and_compile_default_project(workspace_root: Path) -> None:
+    created = create_project("NativeDefault", str(workspace_root), language="st")
+    project_path = created["path"]
+    validated = validate_project(project_path)
+    assert validated["valid"] is True
+    assert validated["type"] == "plc-project"
+    overview = get_project_overview(project_path)
+    assert overview["pous"]["programs"]
+    assert "project.json" in overview["files"]
+
+    compile_result = compile_project(project_path)
+    # Native compile of a default CLI-created project must succeed for the
+    # configured target on this host.
+    assert compile_result["success"] is True, compile_result
+    assert compile_result["exit_code"] == 0
+
+
+def test_native_create_library(workspace_root: Path) -> None:
+    created = create_project("NativeLib", str(workspace_root), project_type="plc-library")
+    validated = validate_project(created["path"])
+    assert validated["type"] == "plc-library"
+    assert (Path(created["path"]) / "library.json").is_file()

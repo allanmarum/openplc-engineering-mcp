@@ -2,6 +2,8 @@
 
 Contract revision: **1**, established on **2026-11-14**.
 
+> **Preserved historical contract.** This document remains the frozen thirteen-tool research-release contract. Expanded lifecycle tools and the OpenPLC v4.4.0 baseline live in [development contract D1](development-contract.md) and must not be recorded as a qualified release under this revision.
+
 This contract fixes the delivery scope of the initial research release. It is a scope and acceptance specification, not a release announcement or evidence that qualification has passed. The package version and source commit will be recorded with the qualified release.
 
 ## Frozen interface

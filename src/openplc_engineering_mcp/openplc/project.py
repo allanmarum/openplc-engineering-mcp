@@ -1,5 +1,6 @@
 """OpenPLC project loading, validation, and structure inspection."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ class ProjectValidation(TypedDict):
     name: str | None
     type: ProjectType | None
     warnings: list[str]
+    content_hash: str | None
 
 
 _PROJECT_TYPES = {"plc-project", "plc-library"}
@@ -129,15 +131,24 @@ def get_configuration_resource(project: dict[str, object]) -> dict[str, object] 
 def validate_project(project_path: str) -> ProjectValidation:
     """Check the MCP's shallow OpenPLC project preconditions.
 
+    Returns the shallow validation result plus ``content_hash``, the exact-byte
+    SHA-256 token of ``project.json`` required for metadata updates.
+
     Raises:
         ToolError: If the project path or required metadata is invalid.
     """
-    _, name, project_type = load_project(project_path)
+    root, name, project_type = load_project(project_path)
+    try:
+        raw = (root / "project.json").read_bytes()
+    except OSError as exc:
+        raise ToolError(f"Could not read project.json: {exc}") from exc
+    content_hash = "sha256:" + hashlib.sha256(raw).hexdigest()
     return {
         "valid": True,
         "name": name,
         "type": project_type,
         "warnings": [],
+        "content_hash": content_hash,
     }
 
 

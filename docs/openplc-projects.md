@@ -6,9 +6,9 @@ The MCP intentionally does not support legacy OpenPLC project formats, historica
 
 ## Compatibility baseline
 
-The frozen validation baseline is OpenPLC Editor commit [`f0bb418b9c3419e573dece4222558570f6a31378`](https://github.com/Autonomy-Logic/openplc-editor/tree/f0bb418b9c3419e573dece4222558570f6a31378), source version 4.2.12. The headless CLI is built from that checkout with its committed npm lock. The [validation environment](validation-environment.md) fixes installation, compiler dependencies, target, and clean-run evidence.
+Revision 1 froze OpenPLC Editor at commit [`f0bb418b9c3419e573dece4222558570f6a31378`](https://github.com/Autonomy-Logic/openplc-editor/tree/f0bb418b9c3419e573dece4222558570f6a31378), source version 4.2.12. Development contract D1 selects tag [`v4.4.0`](https://github.com/Autonomy-Logic/openplc-editor/tree/v4.4.0) / commit `cc4b3bf874628deae0cdf71bc1ac20ec18ee342a`, source version 4.4.0 (see [`development-contract.md`](development-contract.md)). The headless CLI is built from that checkout with its committed npm lock. The [validation environment](validation-environment.md) fixes installation, compiler dependencies, target, and clean-run evidence.
 
-This revision contains the native POU persistence introduced by [PR #411](https://github.com/Autonomy-Logic/openplc-editor/pull/411), canonical `.dt` persistence from [PR #999](https://github.com/Autonomy-Logic/openplc-editor/pull/999), and the headless CLI from [PR #1026](https://github.com/Autonomy-Logic/openplc-editor/pull/1026). A historical release number or a moving `development` branch alone does not identify this environment.
+Both revisions contain the native POU persistence introduced by [PR #411](https://github.com/Autonomy-Logic/openplc-editor/pull/411), canonical `.dt` persistence from [PR #999](https://github.com/Autonomy-Logic/openplc-editor/pull/999), and the headless CLI from [PR #1026](https://github.com/Autonomy-Logic/openplc-editor/pull/1026). D1 also uses the same current project format for lifecycle package copy semantics. A historical release number or a moving `development` branch alone does not identify this environment.
 
 Legacy project conversion and backward-compatibility parsing remain outside the contract.
 

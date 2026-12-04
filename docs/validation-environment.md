@@ -12,9 +12,9 @@ This is the installation recipe for the local stdio research server. The machine
 | Python build backend | uv_build 0.13.6 | Exact build requirement and dev dependency in `pyproject.toml` and `uv.lock` |
 | MCP SDK | 2.1.1 | Existing `uv.lock`; all Python dependency versions are captured per run |
 | Node.js / npm | 22.23.5 / 10.9.9 | Node archive SHA-256 in `environment/validation.json` |
-| OpenPLC Editor / CLI | Source version 4.2.12, commit `f0bb418b9c3419e573dece4222558570f6a31378` | Exact Git checkout and upstream `package-lock.json` SHA-256 |
-| Electron | 35.0.0, Linux x64 | Upstream npm lock plus a SHA-256-verified Electron archive |
-| STruC++ | 0.6.6 | Archive SHA-256 plus `environment/strucpp/package-lock.json` for its transitive npm dependencies |
+| OpenPLC Editor / CLI | Source version 4.4.0, tag `v4.4.0`, commit `cc4b3bf874628deae0cdf71bc1ac20ec18ee342a` | Exact Git checkout and upstream `package-lock.json` SHA-256 |
+| Electron | 37.10.3, Linux x64 | Upstream npm lock plus a SHA-256-verified Electron archive |
+| STruC++ | 0.8.1 | Archive SHA-256 plus `environment/strucpp/package-lock.json` for its transitive npm dependencies |
 | Bundled Arduino CLI | 1.4.1 | Binary from the pinned OpenPLC commit; SHA-256 and version checked |
 | Validation target | `OpenPLC Runtime v4`, compile-only | Selected in the generated project's device configuration |
 
@@ -22,7 +22,7 @@ The target invokes STruC++ to check ST and generate C++, configuration, and runt
 
 ## Confirmed upstream capabilities
 
-The pinned [OpenPLC revision](https://github.com/Autonomy-Logic/openplc-editor/tree/f0bb418b9c3419e573dece4222558570f6a31378) contains:
+The pinned [OpenPLC revision](https://github.com/Autonomy-Logic/openplc-editor/tree/cc4b3bf874628deae0cdf71bc1ac20ec18ee342a) contains:
 
 - `src/cli/main.ts` and `src/cli/commands/{create,build}.ts` for headless project creation and compilation;
 - `configs/webpack/webpack.config.cli.dev.ts` for the source-checkout CLI build;
@@ -95,7 +95,7 @@ The server's stdio is a protocol connection; connect it to the MCP client rather
 Bootstrap invokes `scripts/verify-validation-environment.py` with the new virtual environment. It launches an external MCP server over stdio and checks:
 
 1. Python/SDK, CLI, and bundled Arduino CLI versions and relevant hashes;
-2. thirteen discoverable tools and a reference `plc-project` created by the real CLI, seeded with one Program, Function Block, and Function POU, a `.dt` data type, a resource global variable, a cyclic Task with a Program Instance, and a non-empty active-board pin mapping;
+2. eighteen discoverable tools and a reference `plc-project` created by the real CLI, seeded with one Program, Function Block, and Function POU, a `.dt` data type, a resource global variable, a cyclic Task with a Program Instance, and a non-empty active-board pin mapping;
 3. read-only inspection of all of the above through every inspection tool, compared against expectations derived from the fixture bytes and files rather than from server responses;
 4. successful real compilation for the configured Runtime v4 target;
 5. stale-hash `update_pou` rejection leaving the persisted bytes untouched;

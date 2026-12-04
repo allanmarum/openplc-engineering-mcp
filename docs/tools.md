@@ -1,8 +1,8 @@
 # MCP tools
 
-The [release contract](release-contract.md) freezes this thirteen-tool interface for the research release. This document remains the source for detailed inputs, outputs, errors, and operation semantics.
+The [development contract](development-contract.md) records the current D1 tool surface. [Release contract revision 1](release-contract.md) remains the frozen thirteen-tool research interface. This document is the source for detailed inputs, outputs, errors, and operation semantics.
 
-The current server registers exactly thirteen domain-oriented tools. All tools use `open_world_hint: false`. Inspection and diagnostics tools are read-only; `compile_project` and `update_pou` are registered with `read_only_hint: false`. Compilation may write local build artifacts through the OpenPLC CLI; `update_pou` replaces the persisted content of one existing Structured Text POU.
+The current server registers the eighteen domain-oriented tools listed in the [development contract](development-contract.md). All tools use `open_world_hint: false`. Inspection and diagnostics tools are read-only. Local-write tools are `compile_project`, `update_pou`, `create_project`, `update_project_metadata`, `clone_project`, `export_project`, and `import_project`. Compilation may write local build artifacts through the OpenPLC CLI; lifecycle writes are constrained by `OPENPLC_MCP_WORKSPACE_ROOTS`.
 
 The public registrations live in `src/openplc_engineering_mcp/server.py`. OpenPLC behavior is grouped by responsibility under `src/openplc_engineering_mcp/openplc/`.
 
@@ -23,6 +23,11 @@ All project-inspection tools target the **current OpenPLC Editor project format 
 | `validate_project` | yes | Check the MCP's shallow project preconditions |
 | `compile_project` | no | Compile through `openplc-cli` |
 | `get_diagnostics` | yes | Return diagnostics captured from the latest compilation |
+| `create_project` | no | Create a PLC project or library via official `openplc-cli create` |
+| `update_project_metadata` | no | Update verified project/library metadata with optimistic concurrency |
+| `clone_project` | no | Copy recognized current-format content to a new directory |
+| `export_project` | no | Write recognized content to an MCP current-format ZIP package |
+| `import_project` | no | Import an MCP package into a new directory |
 
 ## `get_project_overview`
 
@@ -366,14 +371,15 @@ Input:
 
 - `project_path: str`
 
-Returns a successful shallow validation result:
+Returns a successful shallow validation result plus the exact-byte SHA-256 token of `project.json` required by `update_project_metadata`:
 
 ```json
 {
   "valid": true,
   "name": "Example",
   "type": "plc-project",
-  "warnings": []
+  "warnings": [],
+  "content_hash": "sha256:..."
 }
 ```
 
@@ -439,6 +445,64 @@ Diagnostic lifetime:
 | Server process restarts | dropped (process-local) |
 
 Because `compile_project` and `update_pou` are serialized per resolved project, a late-finishing compilation can never repopulate diagnostics after a later invalidation: the only stored lines come from the latest serialized attempt.
+
+
+## `create_project`
+
+Input:
+
+- `name: str` — project directory and metadata name (1–64 characters, letters/digits/`._-`, must not start with `.`/`-` or include path separators);
+- `path: str` — existing parent directory under an authorized workspace root;
+- `project_type: str` — `plc-project` (default) or `plc-library`;
+- `language: str` — `st` (default), `il`, `ld`, `sfc`, or `fbd` (CLI create language for the default POU on PLC projects);
+- `time_interval: str` — default task interval, default `T#20ms`.
+
+Creates `path/name` through the official `openplc-cli create` path. The destination must not already exist. `OPENPLC_MCP_WORKSPACE_ROOTS` must authorize `path`. Returns `name`, `type`, and resolved `path`. Compilation is not triggered. A failed create removes only the destination directory that create itself created.
+
+## `update_project_metadata`
+
+Input:
+
+- `project_path: str`;
+- `expected_content_hash: str` — exact `project.json` hash from `validate_project`;
+- `name: str | None` — updates `meta.name`;
+- `version: str | None` — updates `library.json.version` (`plc-library` only);
+- `description: str | None` — updates `library.json.description` (`plc-library` only).
+
+At least one field is required. The project must be under an authorized workspace root. Stale hashes are rejected without mutation. Unknown metadata keys and non-target files are preserved. The project `type` is immutable. Returns updated identity and a fresh `content_hash`, plus `library` when a library manifest was updated.
+
+## `clone_project`
+
+Input:
+
+- `project_path: str`;
+- `path: str` — existing parent under an authorized workspace root;
+- `name: str | None` — destination name (default: source name).
+
+Copies recognized current-format engineering files only. `build/`, credentials, and unrecognized sidecar files are not copied. Destination must not exist. Returns the clone identity and relative file list.
+
+## `export_project`
+
+Input:
+
+- `project_path: str`;
+- `archive_path: str` — new ZIP path under an authorized workspace root.
+
+Writes an MCP current-format project package: ZIP entries are project-relative recognized paths plus `.openplc-mcp-package.json` (`format` `openplc-engineering-mcp/project-package`, `version` `1`, `files` list). This is **not** an official OpenPLC archive, **not** PLCopen XML, and **not** a legacy converter. The archive destination must not exist.
+
+## `import_project`
+
+Input:
+
+- `archive_path: str`;
+- `path: str` — existing parent under an authorized workspace root;
+- `name: str | None` — destination name (default: package `meta.name`).
+
+Accepts only the MCP package format above. Rejects absolute paths, `..` traversal, null bytes, oversized entries, missing `project.json`, manifest/content mismatches, and unsupported formats. Destination must not exist; failed imports remove the partial destination directory. Returns the imported identity and relative file list.
+
+## Workspace roots
+
+Lifecycle write tools resolve destinations under `OPENPLC_MCP_WORKSPACE_ROOTS` (`os.pathsep`-separated absolute paths). When unset, those writes fail with an explicit configuration error. Read-only inspection tools do not consult this policy. See the [development contract](development-contract.md).
 
 ## Adding a tool
 
