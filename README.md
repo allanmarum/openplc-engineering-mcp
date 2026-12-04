@@ -48,7 +48,7 @@ uv run pytest
 
 `get_project_overview` provides an engineering navigation map; `get_project_structure` inventories recognized physical artifacts. Use specialized inspection tools for details.
 
-Inspection tools are read-only. `update_pou` replaces one Structured Text POU with optimistic concurrency. Lifecycle tools create, update metadata, clone, export, and import current-format projects under `OPENPLC_MCP_WORKSPACE_ROOTS`. `compile_project` requires `openplc-cli` on `PATH`.
+Inspection tools are read-only. `update_pou` replaces one Structured Text POU with optimistic concurrency. Lifecycle tools create, update metadata, clone, export, and import current-format projects with both sources and destinations under `OPENPLC_MCP_WORKSPACE_ROOTS`. Incomplete metadata recovery blocks further unsafe operations until [operator recovery](docs/tools.md#metadata-recovery). `compile_project` requires `openplc-cli` on `PATH`.
 
 ## Documentation
 

@@ -37,8 +37,17 @@ from openplc_engineering_mcp.openplc.project import (
     read_library_metadata,
     recognized_project_files,
 )
+from openplc_engineering_mcp.openplc.recovery import (
+    RECOVERY_RECORD,
+    begin_metadata_recovery,
+    finish_metadata_recovery,
+    require_recovered,
+)
 from openplc_engineering_mcp.openplc.workspace import (
+    require_authorized_roots,
     require_project_under_roots,
+    require_under_roots,
+    resolve_existing_directory,
     resolve_new_destination,
     resolve_new_file_destination,
     validate_project_name,
@@ -157,7 +166,7 @@ def _commit_metadata(
         with contextlib.ExitStack() as stack:
             staged = [
                 (path, stack.enter_context(_staged_bytes(path, old)),
-                 stack.enter_context(_staged_bytes(path, new)))
+                 stack.enter_context(_staged_bytes(path, new)), new)
                 for path, old, new in changes
             ]
             _check_metadata_targets(root, project_type)
@@ -165,21 +174,57 @@ def _commit_metadata(
             library_raw = read_library_metadata(root, project_type)
             if metadata_content_hash(current_raw, library_raw) != expected_hash:
                 raise ToolError("Project metadata changed while staging: call validate_project() again")
-            applied: list[tuple[Path, Path]] = []
+            if not staged:
+                return
+
+            # Invalidate before any publication, even if the update later fails.
+            invalidate_diagnostics(str(root))
+            begin_metadata_recovery(root, current_raw, library_raw, expected_hash)
+            applied: list[tuple[Path, Path, bytes]] = []
             try:
-                for path, old_temp, new_temp in staged:
+                _check_metadata_targets(root, project_type)
+                if metadata_content_hash(
+                    _read_bytes(root / "project.json", label="project.json"),
+                    read_library_metadata(root, project_type),
+                ) != expected_hash:
+                    raise ToolError("Project metadata changed while staging: call validate_project() again")
+                for path, old_temp, new_temp, new_raw in staged:
+                    _check_metadata_targets(root, project_type)
+                    if path.read_bytes() != old_temp.read_bytes():
+                        raise ToolError(f"Project metadata changed before replacing {path.name}")
                     os.replace(new_temp, path)
-                    applied.append((path, old_temp))
-            except OSError as exc:
+                    applied.append((path, old_temp, new_raw))
+                _check_metadata_targets(root, project_type)
+                expected_files = {path.name: new_raw for path, _, _, new_raw in staged}
+                expected_new_hash = metadata_content_hash(
+                    expected_files.get("project.json", current_raw),
+                    expected_files.get("library.json", library_raw),
+                )
+                if metadata_content_hash(
+                    _read_bytes(root / "project.json", label="project.json"),
+                    read_library_metadata(root, project_type),
+                ) != expected_new_hash:
+                    raise ToolError("Published metadata does not match the planned revision")
+            except (OSError, ToolError) as exc:
                 try:
-                    for path, old_temp in reversed(applied):
+                    for path, old_temp, new_raw in reversed(applied):
+                        _check_metadata_targets(root, project_type)
+                        if path.read_bytes() != new_raw:
+                            raise ToolError(f"Metadata changed externally during rollback: {path.name}")
                         os.replace(old_temp, path)
-                except OSError as rollback_error:
-                    invalidate_diagnostics(str(root))
+                    if applied and metadata_content_hash(
+                        _read_bytes(root / "project.json", label="project.json"),
+                        read_library_metadata(root, project_type),
+                    ) != expected_hash:
+                        raise ToolError("Restored metadata does not match the original revision")
+                except (OSError, ToolError) as rollback_error:
                     raise ToolError(
-                        f"Metadata update failed and rollback failed; inspect project: {rollback_error}"
+                        f"Metadata update failed and rollback failed; project recovery required "
+                        f"({RECOVERY_RECORD}): {rollback_error}"
                     ) from exc
+                finish_metadata_recovery(root)
                 raise
+            finish_metadata_recovery(root)
     except OSError as exc:
         raise ToolError(f"Could not update project metadata: {exc}") from exc
 
@@ -298,9 +343,9 @@ def update_project_metadata(
 
     if not project_path.strip():
         raise ToolError("project_path must not be empty")
-    root = Path(project_path).expanduser().resolve()
-    require_project_under_roots(root, label="metadata project")
+    root = _authorized_project_source(project_path, label="metadata project")
     with project_operation_lock(root):
+        _check_project_source(root, label="metadata project")
         if (root / "project.json").is_symlink():
             raise ToolError("project.json metadata target must not be a symlink")
         root, project_name, project_type, document, project_raw = load_project_snapshot(str(root))
@@ -340,8 +385,6 @@ def update_project_metadata(
         if project_payload != project_raw:
             changes.append((root / "project.json", project_raw, project_payload))
         _commit_metadata(root, project_type, expected_content_hash, changes)
-        if changes:
-            invalidate_diagnostics(str(root))
         new_hash = metadata_content_hash(project_payload, library_payload)
         return {
             "name": next_name,
@@ -403,6 +446,23 @@ def _relative_posix(root: Path, path: Path) -> str:
     return path.relative_to(root).as_posix()
 
 
+def _authorized_project_source(project_path: str, *, label: str) -> Path:
+    root = resolve_existing_directory(project_path, label=label)
+    return require_project_under_roots(root, label=label)
+
+
+def _check_project_source(root: Path, *, label: str) -> None:
+    # Recheck under the project operation lock before consuming the source.
+    if require_project_under_roots(root, label=label) != root:
+        raise ToolError(f"{label} changed location")
+    require_recovered(root)
+
+
+def _check_source_file(root: Path, source: Path) -> None:
+    if not is_contained(root, source) or not source.is_file():
+        raise ToolError(f"Source file escaped the project or is no longer a file: {source.name}")
+
+
 def clone_project(
     project_path: str,
     path: str,
@@ -416,8 +476,9 @@ def clone_project(
     The destination must not exist or be inside the source. Libraries require
     a recognized library.json.
     """
-    source_root, _, _, _ = load_project_document(project_path)
+    source_root = _authorized_project_source(project_path, label="clone source project")
     with project_operation_lock(source_root):
+        _check_project_source(source_root, label="clone source project")
         source_root, source_name, source_type, _ = load_project_document(str(source_root))
         safe_name = validate_project_name(name if name is not None else source_name)
         destination = resolve_new_destination(path, safe_name, label="clone destination")
@@ -427,6 +488,7 @@ def clone_project(
         with _owned_destination(destination):
             try:
                 for src in sources:
+                    _check_source_file(source_root, src)
                     rel = _relative_posix(source_root, src)
                     dest = destination / rel
                     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -509,16 +571,18 @@ def export_project(project_path: str, archive_path: str) -> ExportProjectResult:
     destination must not exist and must be under an authorized workspace root.
     Libraries require a recognized library.json.
     """
-    root, _, _, _ = load_project_document(project_path)
+    root = _authorized_project_source(project_path, label="export source project")
     destination = resolve_new_file_destination(archive_path, label="export archive")
     entries: list[tuple[str, bytes]] = []
     total = 0
     with project_operation_lock(root):
+        _check_project_source(root, label="export source project")
         root, _, project_type, _ = load_project_document(str(root))
         sources = _recognized_relative_files(root, project_type)
         names = [_relative_posix(root, src) for src in sources]
         _check_package_paths([_PACKAGE_MANIFEST, *names])
         for src, rel in zip(sources, names, strict=True):
+            _check_source_file(root, src)
             try:
                 with src.open("rb") as handle:
                     raw = handle.read(_MAX_PACKAGE_ENTRY_BYTES + 1)
@@ -581,8 +645,9 @@ def import_project(archive_path: str, path: str, *, name: str | None = None) -> 
     archive = Path(archive_path).expanduser()
     try:
         archive_resolved = archive.resolve()
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         raise ToolError(f'Could not resolve archive_path "{archive_path}": {exc}') from exc
+    require_under_roots(archive_resolved, require_authorized_roots(), label="import archive source")
     if not archive_resolved.is_file():
         raise ToolError(f'archive_path is not a file: "{archive_resolved}"')
 

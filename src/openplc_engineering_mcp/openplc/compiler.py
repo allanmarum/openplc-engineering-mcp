@@ -13,6 +13,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc import cli
 from openplc_engineering_mcp.openplc.project import load_project
+from openplc_engineering_mcp.openplc.recovery import require_recovered
 
 _COMPILE_TIMEOUT_SECONDS = 300
 _TIMEOUT_ENV_VAR = "OPENPLC_MCP_COMPILE_TIMEOUT_SECONDS"
@@ -111,6 +112,7 @@ def compile_project(project_path: str) -> CompileResult:
     root, _, _ = load_project(project_path)
     with project_operation_lock(root):
         try:
+            require_recovered(root)
             executable = cli.resolve_cli()
             timeout = _compile_timeout()
             returncode, stdout, stderr = _run_cli(executable, root, timeout)
@@ -150,6 +152,7 @@ async def compile_project_async(project_path: str) -> CompileResult:
         acquired = True
         handle = cli.CliProcessHandle()
         try:
+            require_recovered(root)
             executable = cli.resolve_cli()
             timeout = _compile_timeout()
             returncode, stdout, stderr = await anyio.to_thread.run_sync(
@@ -171,6 +174,11 @@ async def compile_project_async(project_path: str) -> CompileResult:
 def get_diagnostics(project_path: str) -> list[str]:
     """Return diagnostics from the project's most recent completed compilation."""
     root, _, _ = load_project(project_path)
+    try:
+        require_recovered(root)
+    except ToolError:
+        _LAST_DIAGNOSTICS.pop(str(root), None)
+        raise
     try:
         return _LAST_DIAGNOSTICS[str(root)]
     except KeyError as exc:

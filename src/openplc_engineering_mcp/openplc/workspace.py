@@ -1,8 +1,9 @@
 """Authorized workspace roots and safe lifecycle path resolution.
 
-Lifecycle mutations (create, metadata update, clone, export, import) only write
-under roots listed in ``OPENPLC_MCP_WORKSPACE_ROOTS`` (``os.pathsep``-separated
-absolute paths). Unset or empty configuration default-denies those writes.
+Lifecycle operations (create, metadata update, clone, export, import) only
+consume sources and write destinations under roots listed in
+``OPENPLC_MCP_WORKSPACE_ROOTS`` (``os.pathsep``-separated absolute paths).
+Unset or empty configuration default-denies those operations.
 Read-only inspection tools are unchanged and do not consult this policy.
 """
 
@@ -19,7 +20,7 @@ _PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 def authorized_roots() -> list[Path]:
-    """Return resolved authorized write roots from the environment.
+    """Return resolved authorized lifecycle roots from the environment.
 
     Empty entries are ignored. Each entry is expanded and resolved. Invalid or
     non-absolute entries raise a tool error so misconfiguration is explicit.
@@ -91,7 +92,7 @@ def resolve_existing_directory(path: str, *, label: str) -> Path:
     raw = Path(path).expanduser()
     try:
         resolved = raw.resolve(strict=False)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         raise ToolError(f'Could not resolve {label} "{path}": {exc}') from exc
     if not resolved.exists():
         raise ToolError(f'{label} does not exist: "{resolved}"')
@@ -145,6 +146,6 @@ def require_project_under_roots(project_root: Path, *, label: str) -> Path:
     roots = require_authorized_roots()
     try:
         resolved = project_root.resolve()
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         raise ToolError(f'Could not resolve {label}: {exc}') from exc
     return require_under_roots(resolved, roots, label=label)

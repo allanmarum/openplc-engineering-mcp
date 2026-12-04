@@ -4,7 +4,7 @@
 
 The project is an experimental MCP server for local OpenPLC engineering operations. [Release contract revision 1](release-contract.md) freezes the thirteen-tool research interface. The current development surface is the eighteen-tool [development contract D1](development-contract.md), which adds project lifecycle operations. Neither document asserts that release qualification is complete.
 
-Project, execution-configuration, physical-I/O, data-type, POU, variable, and diagnostic inspection is read-only. Local write-capable operations are `update_pou`, compilation, and the D1 lifecycle tools (`create_project`, `update_project_metadata`, `clone_project`, `export_project`, `import_project`). Lifecycle writes require authorized workspace roots.
+Project, execution-configuration, physical-I/O, data-type, POU, variable, and diagnostic inspection is read-only. Local write-capable operations are `update_pou`, compilation, and the D1 lifecycle tools (`create_project`, `update_project_metadata`, `clone_project`, `export_project`, `import_project`). Lifecycle source projects, import archives and destinations require authorized workspace roots. Metadata updates maintain a persistent recovery guard that blocks unsafe operations until a trusted operator recovers an incomplete transaction.
 
 ## Project format
 

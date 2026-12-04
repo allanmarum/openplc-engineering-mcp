@@ -10,9 +10,16 @@ from pathlib import Path
 import pytest
 
 from openplc_engineering_mcp.openplc.compiler import compile_project
-from openplc_engineering_mcp.openplc.lifecycle import create_project
+from openplc_engineering_mcp.openplc.lifecycle import (
+    clone_project,
+    create_project,
+    export_project,
+    import_project,
+    update_project_metadata,
+)
 from openplc_engineering_mcp.openplc.overview import get_project_overview
 from openplc_engineering_mcp.openplc.project import validate_project
+from openplc_engineering_mcp.openplc.recovery import RECOVERY_RECORD
 
 pytestmark = pytest.mark.skipif(
     shutil.which("openplc-cli") is None,
@@ -95,3 +102,32 @@ def test_native_create_library(workspace_root: Path) -> None:
     validated = validate_project(created["path"])
     assert validated["type"] == "plc-library"
     assert (Path(created["path"]) / "library.json").is_file()
+
+
+
+def test_native_lifecycle_round_trip_compiles(workspace_root: Path) -> None:
+    created = create_project("NativeRoundTrip", str(workspace_root), language="st")
+    project = Path(created["path"])
+    target = _select_validation_target(str(project))
+    revision = validate_project(str(project))["content_hash"]
+    assert revision is not None
+    updated = update_project_metadata(str(project), revision, name="NativeRenamed")
+    assert updated["name"] == "NativeRenamed"
+    assert not (project / RECOVERY_RECORD).exists()
+    clone = clone_project(str(project), str(workspace_root), name="NativeClone")
+    archive = workspace_root / "native.zip"
+    export_project(str(project), str(archive))
+    imported = import_project(str(archive), str(workspace_root), name="NativeImport")
+    source_pous = {
+        file.relative_to(project): file.read_bytes() for file in project.glob("pous/**/*.st")
+    }
+    assert source_pous
+    for result in (clone, imported):
+        destination = Path(result["path"])
+        assert not (destination / RECOVERY_RECORD).exists()
+        assert {file: (destination / file).read_bytes() for file in source_pous} == source_pous
+        compiled = compile_project(str(destination))
+        assert compiled["success"], compiled
+        output = compiled["output"]
+        assert isinstance(output, dict)
+        assert output.get("target") == target

@@ -8,6 +8,8 @@ from typing import Literal, TypedDict, cast
 
 from mcp.server.mcpserver.exceptions import ToolError
 
+from openplc_engineering_mcp.openplc.recovery import RECOVERY_RECORD, recovery_required
+
 ProjectType = Literal["plc-project", "plc-library"]
 
 
@@ -171,7 +173,10 @@ def validate_project(project_path: str) -> ProjectValidation:
         "valid": True,
         "name": name,
         "type": project_type,
-        "warnings": [],
+        "warnings": (
+            [f"Project recovery required: inspect {RECOVERY_RECORD} before further unsafe operations"]
+            if recovery_required(root) else []
+        ),
         "content_hash": metadata_content_hash(raw, read_library_metadata(root, project_type)),
     }
 
