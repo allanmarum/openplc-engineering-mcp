@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from openplc_engineering_mcp.openplc import cli
+from openplc_engineering_mcp.openplc import cli, compiler
 from openplc_engineering_mcp.openplc.compiler import compile_project, get_diagnostics
 from openplc_engineering_mcp.openplc.pous import UpdatePouResult, update_pou
 
