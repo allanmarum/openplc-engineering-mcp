@@ -103,12 +103,14 @@ def _read_bytes(path: Path, *, label: str) -> bytes:
 
 @contextlib.contextmanager
 def _staged_bytes(path: Path, payload: bytes) -> Iterator[Path]:
+    original_mode = stat.S_IMODE(path.stat().st_mode)
     fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     temp_path = Path(temp_name)
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(payload)
             handle.flush()
+            os.chmod(temp_path, original_mode)
             os.fsync(handle.fileno())
         yield temp_path
     finally:
@@ -452,6 +454,8 @@ def clone_project(
         source_root, source_name, source_type, _ = load_project_document(str(source_root))
         safe_name = validate_project_name(name if name is not None else source_name)
         destination = resolve_new_destination(path, safe_name, label="clone destination")
+        if destination.is_relative_to(source_root):
+            raise ToolError("Clone destination must be outside the source project")
         sources = _recognized_relative_files(source_root)
         with _owned_destination(destination):
             try:

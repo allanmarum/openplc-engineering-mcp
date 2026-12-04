@@ -125,18 +125,19 @@ def resolve_new_file_destination(path: str, *, label: str) -> Path:
         raise ToolError(f"{label} must not be empty")
     raw = Path(path).expanduser()
     try:
-        resolved = raw.resolve(strict=False)
+        parent = raw.parent.resolve(strict=False)
     except OSError as exc:
         raise ToolError(f'Could not resolve {label} "{path}": {exc}') from exc
-    parent = resolved.parent
     if not parent.exists():
         raise ToolError(f'{label} parent does not exist: "{parent}"')
     if not parent.is_dir():
         raise ToolError(f'{label} parent is not a directory: "{parent}"')
     require_under_roots(parent, roots, label=f"{label} parent")
-    if resolved.exists() or resolved.is_symlink():
-        raise ToolError(f'{label} already exists: "{resolved}"')
-    return resolved
+    # Keep the requested leaf so dangling symlinks are rejected rather than followed.
+    destination = parent / raw.name
+    if destination.exists() or destination.is_symlink():
+        raise ToolError(f'{label} already exists: "{destination}"')
+    return destination
 
 
 def require_project_under_roots(project_root: Path, *, label: str) -> Path:

@@ -66,3 +66,21 @@ def test_resolve_new_file_destination(tmp_path: Path, monkeypatch: pytest.Monkey
     target.write_bytes(b"x")
     with pytest.raises(ToolError, match="already exists"):
         workspace.resolve_new_file_destination(str(root / "out.zip"), label="export archive")
+
+
+def test_resolve_new_file_destination_rejects_dangling_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(workspace._WORKSPACE_ROOTS_ENV, str(tmp_path))
+    target = tmp_path / "missing.zip"
+    alias = tmp_path / "export.zip"
+    try:
+        alias.symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+
+    with pytest.raises(ToolError, match="already exists"):
+        workspace.resolve_new_file_destination(str(alias), label="export archive")
+
+    assert alias.is_symlink()
+    assert not target.exists()

@@ -440,3 +440,29 @@ def test_import_checks_manifest_limit_before_reading(
     with pytest.raises(ToolError, match="entry is too large"):
         import_project(str(archive), str(workspace_root))
     assert not (workspace_root / "Demo").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot represent POSIX file modes")
+def test_update_library_metadata_preserves_file_modes(workspace_root: Path) -> None:
+    project = make_project(workspace_root / "Lib", project_type="plc-library")
+    modes = {"project.json": 0o640, "library.json": 0o664}
+    for filename, mode in modes.items():
+        (project / filename).chmod(mode)
+    revision = validate_project(str(project))["content_hash"]
+    assert revision is not None
+
+    update_project_metadata(str(project), revision, name="Renamed", version="1.0.0")
+
+    for filename, mode in modes.items():
+        assert (project / filename).stat().st_mode & 0o777 == mode
+
+
+def test_clone_rejects_destination_inside_source(workspace_root: Path) -> None:
+    source = make_project(workspace_root / "Source")
+    parent = source / "pous" / "programs"
+    before = sorted(source.rglob("*"))
+
+    with pytest.raises(ToolError, match="outside the source project"):
+        clone_project(str(source), str(parent), name="Clone")
+
+    assert sorted(source.rglob("*")) == before
