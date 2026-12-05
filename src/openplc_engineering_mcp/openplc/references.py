@@ -96,6 +96,7 @@ class SymbolIndex:
     """Project symbol identities used by reference resolution."""
 
     pous: set[str] = field(default_factory=set)
+    function_blocks: set[str] = field(default_factory=set)
     data_types: set[str] = field(default_factory=set)
     resource_globals: set[str] = field(default_factory=set)
     gvl_names: set[str] = field(default_factory=set)
@@ -109,6 +110,8 @@ def _build_symbol_index(project_path: str, project: dict[str, Any]) -> SymbolInd
     index = SymbolIndex()
     for pou in list_pous(project_path):
         index.pous.add(pou["name"])
+        if pou["type"] == "function-block":
+            index.function_blocks.add(pou["name"])
     for item in list_datatypes(project_path):
         index.data_types.add(item["name"])
     for item in list_global_variables(project_path):
@@ -190,11 +193,11 @@ def _resolve_target(
     if "." not in target and symbol_kind in (None, "global_variable"):
         members = index.gvl_members_by_simple.get(folded, [])
         resource_hit = any(folded == item.casefold() for item in index.resource_globals)
-        if len(members) > 1 and not resource_hit:
+        if len(members) > 1 or (members and resource_hit):
             return "ambiguous", candidates, target
-        if len(members) > 1 and resource_hit:
-            return "ambiguous", candidates, target
-        if len(members) == 1 and not resource_hit and symbol_kind is None:
+        if len(members) == 1 and (
+            symbol_kind == "global_variable" or candidates == ["global_variable"]
+        ):
             # Unique GVL member: still require qualified access for proof, but the
             # target identity itself is unique.
             return "resolved", candidates or ["global_variable"], members[0]
@@ -287,6 +290,33 @@ def _statement_span(blanked: str, start: int, *, language: str = "st") -> tuple[
     return 0, len(blanked)
 
 
+def _assignment_suffix(suffix: str) -> bool:
+    """Only designator suffixes, not conditions or other operands, precede an assignment."""
+    i = 0
+    while i < len(suffix):
+        if suffix[i].isspace():
+            i += 1
+        elif suffix[i] == "[":
+            depth = 1
+            i += 1
+            while i < len(suffix) and depth:
+                if suffix[i] == "[":
+                    depth += 1
+                elif suffix[i] == "]":
+                    depth -= 1
+                i += 1
+            if depth:
+                return False
+        elif suffix[i] == ".":
+            member = re.match(r"\.\s*[A-Za-z_][A-Za-z0-9_]*", suffix[i:])
+            if member is None:
+                return False
+            i += member.end()
+        else:
+            return False
+    return True
+
+
 def _classify_use(blanked: str, start: int, end: int, *, language: str) -> UseClassification:
     """Classify one identifier occurrence in blanked body text (body-relative)."""
     if language in ("python", "cpp"):
@@ -316,22 +346,13 @@ def _classify_use(blanked: str, start: int, end: int, *, language: str) -> UseCl
             i += 1
         i += 1
 
-    governing = None
-    next_same_depth = None
-    for pos, dep in assigns:
-        if dep != ident_depth:
-            continue
-        if pos < start:
-            governing = pos
-        elif pos > start and next_same_depth is None:
-            next_same_depth = pos
-
-    if governing is not None:
-        if _followed_by_call(blanked, end):
-            return UseClassification(kind="call")
-        return UseClassification(kind="read")
-
-    if next_same_depth is not None:
+    next_same_depth = next(
+        (pos for pos, dep in assigns if dep == ident_depth and pos >= end), None
+    )
+    # IF/WHILE/CASE conditions and FOR bounds may share a semicolon-delimited
+    # statement with an assignment. A token is a write only when it is part
+    # of the designator immediately preceding the assignment operator.
+    if next_same_depth is not None and _assignment_suffix(blanked[end:next_same_depth]):
         if ident_depth > 0:
             return UseClassification(
                 kind="unresolved",
@@ -371,10 +392,7 @@ def _classify_il_use(blanked: str, start: int, end: int) -> UseClassification:
 
 
 def _local_variable_names(project_path: str, pou_name: str) -> set[str]:
-    try:
-        variables = list_variables(project_path, pou_name)
-    except ToolError:
-        return set()
+    variables = list_variables(project_path, pou_name)
     return {item["name"].casefold() for item in variables if item["class"] != "external"}
 
 
@@ -427,33 +445,25 @@ def _graph_site_for_node(
         return None
 
     if kind == "block":
-        if instance_name and _casefold_equal(str(instance_name), target_name):
-            return site(
-                "instantiate",
-                "resolved",
-                ["Function-block instance name from native graph node."],
-            )
         if block_type and _casefold_equal(str(block_type), target_name):
             return site(
                 "call",
                 "resolved",
                 ["Function/function-block type from native graph node."],
             )
+        if instance_name and _casefold_equal(str(instance_name), target_name):
+            return site(
+                "instantiate",
+                "resolved",
+                ["Function-block instance name from native graph node."],
+            )
         return None
 
     if label is None:
         return None
     label_text = str(label)
-    if "." in target_name:
-        if not _casefold_equal(label_text, target_name):
-            return None
-    elif not (
-        _casefold_equal(label_text, target_name)
-        or label_text.casefold().endswith("." + target_name.casefold())
-    ):
+    if not _casefold_equal(label_text, target_name):
         return None
-    # Prefer matching the qualified full label when target is simple and label is qualified:
-    # still a reference to that member segment.
 
     if kind == "contact":
         return site("read", "resolved", ["LD contact reads the addressed variable."])
@@ -481,15 +491,56 @@ def _graph_site_for_node(
     )
 
 
+def _binding_issue(
+    index: SymbolIndex,
+    target_canonical: str,
+    matched_name: str,
+    kind: ReferenceKind,
+    local_names: set[str],
+    symbol_kind: str | None,
+    *,
+    explicit_block_type: bool = False,
+) -> str | None:
+    """Check that the occurrence's identity and role support a proven project binding."""
+    if not _casefold_equal(matched_name, target_canonical):
+        return f'GVL member "{target_canonical}" requires qualified access; occurrence is not proven.'
+
+    root = matched_name.split(".", 1)[0].casefold()
+    if root in local_names and not explicit_block_type:
+        return "POU declares a local variable with the same name; reference may be shadowed."
+
+    candidates = _candidates_for(index, target_canonical)
+    category = symbol_kind or (candidates[0] if len(candidates) == 1 else None)
+    if category in ("pou", "builtin_function", "builtin_function_block"):
+        if kind != "call":
+            return "Identifier occurrence does not establish a function or function-block call."
+    elif category == "global_variable":
+        if kind not in ("read", "write", "qualified_read", "qualified_write"):
+            return "Occurrence does not establish a global variable access."
+    else:
+        return "Occurrence does not establish a binding of this symbol kind."
+    return None
+
+
 def _graph_sites(
     *,
     pou_name: str,
     language: str,
     graph: DomainGraph | dict[str, Any] | None,
     target_name: str,
+    index: SymbolIndex,
+    local_names: set[str],
+    symbol_kind: str | None = None,
 ) -> list[ReferenceSite]:
     if graph is None:
         return []
+    resolution, _, canonical = _resolve_target(index, target_name, symbol_kind)
+    match_names = [canonical]
+    if canonical.casefold() in index.gvl_members:
+        match_names.append(canonical.rsplit(".", 1)[-1])
+    elif resolution == "ambiguous" and "." not in target_name:
+        match_names.extend(index.gvl_members_by_simple.get(target_name.casefold(), []))
+
     sites: list[ReferenceSite] = []
     for rung in graph.get("rungs", []):
         rung_id = rung.get("id")
@@ -498,14 +549,34 @@ def _graph_sites(
             if not isinstance(node, dict):
                 continue
             node_map: dict[str, Any] = dict(node)
-            site = _graph_site_for_node(
-                pou_name=pou_name,
-                language=language,
-                node=node_map,
-                rung_id=rung_id_str,
-                target_name=target_name,
-            )
-            if site is not None:
+            for name in match_names:
+                site = _graph_site_for_node(
+                    pou_name=pou_name,
+                    language=language,
+                    node=node_map,
+                    rung_id=rung_id_str,
+                    target_name=name,
+                )
+                if site is None:
+                    continue
+                if resolution != "resolved":
+                    site["resolution"] = resolution
+                    site["notes"].append("Project symbol identity is ambiguous or unresolved.")
+                elif site["resolution"] == "resolved":
+                    issue = _binding_issue(
+                        index,
+                        canonical,
+                        name,
+                        site["kind"],
+                        local_names,
+                        symbol_kind,
+                        explicit_block_type=(
+                            node_map.get("kind") == "block" and site["kind"] == "call"
+                        ),
+                    )
+                    if issue is not None:
+                        site["resolution"] = "unresolved"
+                        site["notes"].append(issue)
                 sites.append(site)
     return sites
 
@@ -579,8 +650,12 @@ def _refine_textual_site(
     resolution: ResolutionStatus
 
     is_qualified = "." in matched_text
-    simple = matched_text.split(".")[-1].casefold()
-    shadowed = simple in local_names
+    # A simple-name scanner can return the terminal segment of an unrelated
+    # qualified chain. Such a segment is not a proven project-level binding.
+    is_member_segment = (
+        not is_qualified
+        and (blanks[:start].rstrip().endswith(".") or blanks[end:].lstrip().startswith("."))
+    )
 
     if language in ("python", "cpp"):
         resolution = "unsupported"
@@ -593,48 +668,16 @@ def _refine_textual_site(
         notes.append("No project definition matched this symbol name.")
     elif not classification.proven:
         resolution = "unresolved"
+    elif is_member_segment:
+        resolution = "unresolved"
+        notes.append("A member-name segment alone does not establish the qualified symbol identity.")
     else:
-        resolution = "resolved"
-        is_pou = symbol_kind in ("pou", None) and any(
-            _casefold_equal(target_canonical, name) for name in index.pous
+        issue = _binding_issue(
+            index, target_canonical, matched_text, kind, local_names, symbol_kind
         )
-        is_type = symbol_kind in ("data_type", "elementary_type", None) and (
-            any(_casefold_equal(target_canonical, name) for name in index.data_types)
-            or any(_casefold_equal(target_canonical, name) for name in index.elementary)
-        )
-        is_global = symbol_kind in ("global_variable", None) and (
-            any(_casefold_equal(target_canonical, name) for name in index.resource_globals)
-            or target_canonical.casefold() in index.gvl_members
-        )
-        is_builtin = symbol_kind in ("builtin_function", "builtin_function_block", None) and any(
-            _casefold_equal(target_canonical, name) for name in index.builtins
-        )
-
-        if is_pou and kind == "read":
-            kind = "call"
-        elif is_type and kind in ("read", "call"):
-            kind = "type"
-        elif is_global and kind == "call" and not is_pou:
-            kind = "read"
-        elif is_builtin and kind == "read":
-            kind = "call"
-
-        if shadowed and not is_qualified and is_global:
-            resolution = "unresolved"
-            notes.append(
-                "POU declares a local variable with the same name; unqualified reference is shadowed."
-            )
-        elif (
-            resolution == "resolved"
-            and not is_qualified
-            and target_canonical.casefold() in index.gvl_members
-            and not any(_casefold_equal(target_canonical, name) for name in index.resource_globals)
-        ):
-            resolution = "unresolved"
-            notes.append(
-                f'GVL member "{target_canonical}" requires qualified access; '
-                "unqualified occurrence is not proven."
-            )
+        resolution = "unresolved" if issue is not None else "resolved"
+        if issue is not None:
+            notes.append(issue)
 
     if kind in ("read", "write") and is_qualified and resolution == "resolved":
         kind = "qualified_read" if kind == "read" else "qualified_write"
@@ -735,27 +778,18 @@ def find_references(
             local_names_cache[pou_name_key] = _local_variable_names(project_path, pou_name_key)
         return local_names_cache[pou_name_key]
 
-    # Names to try matching (canonical + user input + simple GVL member name).
-    match_names = [target_case]
-    if target_canonical.casefold() != target_case.casefold():
-        match_names.append(target_canonical)
-    if "." in target_canonical:
-        simple_member = target_canonical.split(".")[-1]
-        if simple_member.casefold() != target_case.casefold():
-            match_names.append(simple_member)
-
     for pou in pous:
         if not should_scan(pou):
             continue
         try:
             content_pou = read_pou(project_path, pou["name"])
+            local_names = locals_for(pou["name"])
         except ToolError as exc:
             skipped.append(f"{pou['name']}: {exc}")
             continue
 
         language = content_pou["language"]
         content = content_pou["content"]
-        local_names = locals_for(pou["name"])
 
         if language in ("ld", "fbd"):
             try:
@@ -763,31 +797,17 @@ def find_references(
             except ToolError as exc:
                 skipped.append(f"{pou['name']}: {exc}")
                 continue
-            graph_sites: list[ReferenceSite] = []
-            seen_graph: set[tuple[Any, ...]] = set()
-            for name in match_names:
-                for site in _graph_sites(
+            references.extend(
+                _graph_sites(
                     pou_name=pou["name"],
                     language=language,
                     graph=envelope["graph"],
-                    target_name=name,
-                ):
-                    key = (site["node_id"], site["kind"], site["rung_id"])
-                    if key in seen_graph:
-                        continue
-                    seen_graph.add(key)
-                    notes = list(site["notes"])
-                    if target_resolution == "ambiguous":
-                        site["resolution"] = "ambiguous"
-                        notes.append(
-                            "Multiple project symbols share this name; pass symbol_kind to disambiguate."
-                        )
-                    elif target_resolution == "unresolved":
-                        site["resolution"] = "unresolved"
-                        notes.append("No project definition matched this symbol name.")
-                    site["notes"] = notes
-                    graph_sites.append(site)
-            references.extend(graph_sites)
+                    target_name=target_case,
+                    index=index,
+                    local_names=local_names,
+                    symbol_kind=symbol_kind,
+                )
+            )
             continue
 
         try:
@@ -886,95 +906,85 @@ def _dependency_edges_for_names(
     names: set[str],
     index: SymbolIndex,
 ) -> list[DependencyEdge]:
-    """Outgoing edges from source POU to the given project names."""
-    try:
-        content_pou = read_pou(project_path, source["name"])
-    except ToolError:
-        return []
+    """Collect the same proven edges for forward and reverse dependency queries."""
+    content_pou = read_pou(project_path, source["name"])
     language = content_pou["language"]
     content = content_pou["content"]
-    local_names = _local_variable_names(project_path, source["name"])
+    declared = list_variables(project_path, source["name"])
+    local_names = {item["name"].casefold() for item in declared if item["class"] != "external"}
     edges: list[DependencyEdge] = []
 
-    if language in ("python", "cpp"):
-        # Never promote host-language lexical occurrences to proven dependencies.
-        return []
-
     if language in ("ld", "fbd"):
-        try:
-            envelope = parse_pou_envelope(content, source["type"], source["name"], language)
-        except ToolError:
-            return []
-        for name in names:
+        envelope = parse_pou_envelope(content, source["type"], source["name"], language)
+        for name in sorted(names, key=str.casefold):
             for site in _graph_sites(
                 pou_name=source["name"],
                 language=language,
                 graph=envelope["graph"],
                 target_name=name,
+                index=index,
+                local_names=local_names,
             ):
                 if site["resolution"] != "resolved" or site["kind"] not in _PROVEN_DEP_KINDS:
                     continue
-                edges.append({"source": source["name"], "target": name, "kind": site["kind"], "site": site})
-        return edges
-
-    try:
+                edges.append(
+                    {"source": source["name"], "target": name, "kind": site["kind"], "site": site}
+                )
+    elif language not in ("python", "cpp"):
         body_text = _body_text_for_language(content, language, source["type"], source["name"])
-    except ToolError:
-        return []
-
-    for start, end, name in _occurrence_targets(body_text, names):
-        target_resolution, _c, target_canonical = _resolve_target(index, name, None)
-        site = _refine_textual_site(
-            pou_name=source["name"],
-            language=language,
-            body_text=body_text,
-            start=start,
-            end=end,
-            matched_text=body_text[start:end],
-            target_name=name,
-            index=index,
-            target_resolution=target_resolution,
-            target_canonical=target_canonical,
-            local_names=local_names,
-            symbol_kind=None,
-        )
-        if site["resolution"] != "resolved" or site["kind"] not in _PROVEN_DEP_KINDS:
-            continue
-        edges.append({"source": source["name"], "target": name, "kind": site["kind"], "site": site})
-
-    # Declared variable types that never appear as body tokens.
-    try:
-        declared = list_variables(project_path, source["name"])
-    except ToolError:
-        declared = []
-    for variable in declared:
-        declared_type = variable["type"]
-        for name in names:
-            if not (
-                _casefold_equal(name, declared_type)
-                or re.search(rf"\b{re.escape(name)}\b", declared_type, re.IGNORECASE)
-            ):
+        for start, end, name in _occurrence_targets(body_text, names):
+            target_resolution, _, target_canonical = _resolve_target(index, name, None)
+            site = _refine_textual_site(
+                pou_name=source["name"],
+                language=language,
+                body_text=body_text,
+                start=start,
+                end=end,
+                matched_text=body_text[start:end],
+                target_name=name,
+                index=index,
+                target_resolution=target_resolution,
+                target_canonical=target_canonical,
+                local_names=local_names,
+                symbol_kind=None,
+            )
+            if site["resolution"] != "resolved" or site["kind"] not in _PROVEN_DEP_KINDS:
                 continue
-            if not (
-                any(_casefold_equal(name, dt) for dt in index.data_types)
-                or any(_casefold_equal(name, et) for et in index.elementary)
-                or any(_casefold_equal(name, p) for p in index.pous)
-            ):
+            edges.append(
+                {"source": source["name"], "target": name, "kind": site["kind"], "site": site}
+            )
+
+    # The IEC interface is structural evidence even for graphical or hybrid bodies.
+    # Match the declared type, not arbitrary identifiers in an array bound.
+    type_names = index.data_types | index.elementary | index.function_blocks | set(_BUILTIN_FUNCTION_BLOCKS)
+    for variable in declared:
+        declared_type = variable["type"].strip()
+        if re.match(r"ARRAY\b", declared_type, re.IGNORECASE):
+            element = re.search(r"\bOF\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", declared_type, re.IGNORECASE)
+            if element is None:
+                continue
+            declared_type = element.group(1)
+        for name in sorted(names, key=str.casefold):
+            if not _casefold_equal(name, declared_type):
+                continue
+            if not any(_casefold_equal(name, known_type) for known_type in type_names):
+                continue
+            if _resolve_target(index, name, None)[0] != "resolved":
                 continue
             if any(_casefold_equal(edge["target"], name) and edge["kind"] == "type" for edge in edges):
                 continue
-            site = ReferenceSite(
-                pou_name=source["name"],
-                pou_language=language,
-                kind="type",
-                line=None,
-                column=None,
-                node_id=None,
-                rung_id=None,
-                scope="declaration",
-                resolution="resolved",
-                notes=[f'Declared variable type references "{name}".'],
-            )
+            site: ReferenceSite = {
+                "pou_name": source["name"],
+                "pou_language": language,
+                "kind": "type",
+                "line": None,
+                "column": None,
+                "node_id": None,
+                "rung_id": None,
+                "scope": "declaration",
+                "resolution": "resolved",
+                "notes": [f'Declared variable type references "{name}".'],
+            }
             edges.append({"source": source["name"], "target": name, "kind": "type", "site": site})
     return edges
 
@@ -1015,69 +1025,21 @@ def get_dependencies(project_path: str, pou_name: str) -> GetDependenciesResult:
     candidate_names.update(index.builtins)
     candidate_names.update(index.elementary)
 
-    present_names: set[str] = set()
     source_language = source["language"]
-    try:
-        source_content = read_pou(project_path, source["name"])
-    except ToolError as exc:
-        raise ToolError(f'Could not read POU "{pou_name}": {exc}') from exc
-
-    if source_language in ("ld", "fbd"):
-        try:
-            envelope = parse_pou_envelope(
-                source_content["content"], source["type"], source["name"], source_language
-            )
-            graph = envelope["graph"] or {}
-            labels: set[str] = set()
-            for rung in graph.get("rungs", []):
-                for node in rung.get("nodes", []):
-                    for key in ("label", "instance_name", "block_type"):
-                        value = node.get(key)
-                        if isinstance(value, str):
-                            labels.add(value)
-                            labels.add(value.split(".")[-1])
-            for name in candidate_names:
-                if any(_casefold_equal(name, label) for label in labels):
-                    present_names.add(name)
-        except ToolError as exc:
-            limitations.append(f'Graphical body of "{pou_name}" could not be parsed: {exc}')
-    elif source_language in ("python", "cpp"):
+    if source_language in ("python", "cpp"):
         limitations.append(
             f'"{pou_name}" is {source_language}; lexical host-language occurrences '
             "are not proven dependencies."
         )
-    else:
-        try:
-            body_text = _body_text_for_language(
-                source_content["content"],
-                source_language,
-                source["type"],
-                source["name"],
-            )
-        except ToolError as exc:
-            limitations.append(f'Body of "{pou_name}" could not be parsed: {exc}')
-            body_text = ""
-        body_tokens = {name for name in candidate_names if _scan_occurrences(body_text, name)}
-        try:
-            declared = list_variables(project_path, source["name"])
-        except ToolError:
-            declared = []
-        type_names: set[str] = set()
-        for variable in declared:
-            declared_type = variable["type"]
-            for name in candidate_names:
-                if _casefold_equal(name, declared_type) or re.search(
-                    rf"\b{re.escape(name)}\b", declared_type, re.IGNORECASE
-                ):
-                    type_names.add(name)
-        present_names = body_tokens | type_names
-
-    dependencies = _dependency_edges_for_names(
-        project_path=project_path,
-        source=source,
-        names=present_names,
-        index=index,
-    )
+    try:
+        dependencies = _dependency_edges_for_names(
+            project_path=project_path,
+            source=source,
+            names=candidate_names,
+            index=index,
+        )
+    except ToolError as exc:
+        raise ToolError(f'Could not inspect POU "{pou_name}": {exc}') from exc
 
     # Task/program instance bindings (structural; independent of body language).
     try:
@@ -1114,77 +1076,16 @@ def get_dependencies(project_path: str, pou_name: str) -> GetDependenciesResult:
         if _casefold_equal(other["name"], source["name"]):
             continue
         try:
-            other_content = read_pou(project_path, other["name"])
+            edges = _dependency_edges_for_names(
+                project_path=project_path,
+                source=other,
+                names={source["name"]},
+                index=index,
+            )
         except ToolError as exc:
             skipped.append(f"{other['name']}: {exc}")
             continue
-        other_language = other_content["language"]
-        if other_language in ("python", "cpp"):
-            continue
-        other_local = _local_variable_names(project_path, other["name"])
-
-        if other_language in ("ld", "fbd"):
-            try:
-                envelope = parse_pou_envelope(
-                    other_content["content"],
-                    other["type"],
-                    other["name"],
-                    other_language,
-                )
-            except ToolError as exc:
-                skipped.append(f"{other['name']}: {exc}")
-                continue
-            sites = _graph_sites(
-                pou_name=other["name"],
-                language=other_language,
-                graph=envelope["graph"],
-                target_name=source["name"],
-            )
-        else:
-            try:
-                other_body = _body_text_for_language(
-                    other_content["content"],
-                    other_language,
-                    other["type"],
-                    other["name"],
-                )
-            except ToolError as exc:
-                skipped.append(f"{other['name']}: {exc}")
-                continue
-            sites = []
-            target_resolution, _c, target_canonical = _resolve_target(index, source["name"], "pou")
-            for start, end in _scan_occurrences(other_body, source["name"]):
-                sites.append(
-                    _refine_textual_site(
-                        pou_name=other["name"],
-                        language=other_language,
-                        body_text=other_body,
-                        start=start,
-                        end=end,
-                        matched_text=other_body[start:end],
-                        target_name=source["name"],
-                        index=index,
-                        target_resolution=target_resolution,
-                        target_canonical=target_canonical,
-                        local_names=other_local,
-                        symbol_kind="pou",
-                    )
-                )
-
-        for site in sites:
-            if site["resolution"] != "resolved":
-                continue
-            # Only call/instantiate/type prove a dependency on a POU.
-            if site["kind"] not in _POU_DEP_KINDS:
-                continue
-            reverse.append(
-                {
-                    "source": other["name"],
-                    "target": source["name"],
-                    "kind": site["kind"],
-                    "site": site,
-                }
-            )
+        reverse.extend(edge for edge in edges if edge["kind"] in _POU_DEP_KINDS)
 
     if skipped:
         unique_skipped = sorted(set(skipped))

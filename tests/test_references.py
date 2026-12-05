@@ -866,3 +866,122 @@ def test_il_write_classification(tmp_path: Path) -> None:
     kinds = sorted(ref["kind"] for ref in main_refs)
     # ST a → write; LD a → read
     assert kinds == ["read", "write"]
+
+
+def test_st_control_flow_condition_is_read(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    main = project / "pous" / "programs" / "MAIN.st"
+    main.write_text(
+        "PROGRAM MAIN\nVAR\n    MotorRunning : BOOL;\nEND_VAR\n"
+        "IF EmergencyStop THEN\n"
+        "    MotorRunning := FALSE;\n"
+        "END_IF;\n"
+        "WHILE EmergencyStop DO\n"
+        "    MotorRunning := TRUE;\n"
+        "END_WHILE;\nEND_PROGRAM\n",
+        encoding="utf-8",
+    )
+    refs = find_references(str(project), "EmergencyStop", symbol_kind="global_variable")
+    sites = [site for site in refs["references"] if site["pou_name"] == "MAIN"]
+    assert [(site["kind"], site["resolution"]) for site in sites] == [
+        ("read", "resolved"),
+        ("read", "resolved"),
+    ]
+    outputs = find_references(str(project), "MotorRunning")
+    assert [site["kind"] for site in outputs["references"]] == ["write", "write"]
+
+
+def test_same_named_local_reads_are_not_callable_dependencies(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    main = project / "pous" / "programs" / "MAIN.st"
+    main.write_text(
+        "PROGRAM MAIN\nVAR\n    AddTen : INT;\n    ABS : INT;\n    Result : INT;\nEND_VAR\n"
+        "Result := AddTen + ABS;\nEND_PROGRAM\n",
+        encoding="utf-8",
+    )
+    for name in ("AddTen", "ABS"):
+        result = find_references(str(project), name)
+        sites = [site for site in result["references"] if site["pou_name"] == "MAIN"]
+        assert [(site["kind"], site["resolution"]) for site in sites] == [
+            ("read", "unresolved"),
+        ]
+    dependencies = get_dependencies(str(project), "MAIN")
+    assert not {"AddTen", "ABS"} & {edge["target"] for edge in dependencies["dependencies"]}
+    reverse = get_dependencies(str(project), "AddTen")
+    assert "MAIN" not in {edge["source"] for edge in reverse["reverse_dependencies"]}
+
+
+def test_declaration_dependencies_are_symmetric(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    forward = get_dependencies(str(project), "MAIN")
+    reverse = get_dependencies(str(project), "Motor")
+    outgoing = [edge for edge in forward["dependencies"] if edge["target"] == "Motor"]
+    incoming = [edge for edge in reverse["reverse_dependencies"] if edge["source"] == "MAIN"]
+    assert len(outgoing) == 1
+    assert outgoing == incoming
+    assert outgoing[0]["kind"] == "type"
+    assert outgoing[0]["site"]["scope"] == "declaration"
+    assert outgoing[0]["site"]["resolution"] == "resolved"
+
+
+def test_graphical_binding_respects_scope_and_gvl_identity(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    labels = {
+        "LOCAL": "EmergencyStop",
+        "PLANT": "Plant.Duplicate",
+        "OTHER": "Other.Duplicate",
+        "BARE": "Duplicate",
+    }
+    ld_body = {
+        "name": "ScopedLD",
+        "rungs": [
+            {
+                "id": "r1",
+                "nodes": [
+                    {
+                        "id": node_id,
+                        "type": "coil",
+                        "data": {"variant": "default", "variable": {"name": label}, "handles": []},
+                    }
+                    for node_id, label in labels.items()
+                ],
+                "edges": [],
+            }
+        ],
+    }
+    (project / "pous" / "programs" / "ScopedLD.ld").write_text(
+        "PROGRAM ScopedLD\nVAR\n    EmergencyStop : BOOL;\nEND_VAR\n"
+        + json.dumps(ld_body)
+        + "\nEND_PROGRAM\n",
+        encoding="utf-8",
+    )
+    global_refs = find_references(str(project), "EmergencyStop", symbol_kind="global_variable")
+    scoped = [site for site in global_refs["references"] if site["pou_name"] == "ScopedLD"]
+    assert [(site["node_id"], site["resolution"]) for site in scoped] == [
+        ("LOCAL", "unresolved"),
+    ]
+    plant = find_references(str(project), "Plant.Duplicate", symbol_kind="global_variable")
+    scoped = [site for site in plant["references"] if site["pou_name"] == "ScopedLD"]
+    assert {site["node_id"]: site["resolution"] for site in scoped} == {
+        "PLANT": "resolved",
+        "BARE": "unresolved",
+    }
+    deps = get_dependencies(str(project), "ScopedLD")
+    targets = {edge["target"] for edge in deps["dependencies"]}
+    assert {"Plant.Duplicate", "Other.Duplicate"} <= targets
+    assert "EmergencyStop" not in targets
+
+
+def test_qualified_gvl_root_shadowing_is_not_resolved(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    main = project / "pous" / "programs" / "MAIN.st"
+    main.write_text(
+        "PROGRAM MAIN\nVAR\n    Plant : MotorState;\nEND_VAR\n"
+        "Plant.SharedFlag := TRUE;\nEND_PROGRAM\n",
+        encoding="utf-8",
+    )
+    result = find_references(str(project), "Plant.SharedFlag", symbol_kind="global_variable")
+    sites = [site for site in result["references"] if site["pou_name"] == "MAIN"]
+    assert len(sites) == 1
+    assert sites[0]["resolution"] == "unresolved"
+    assert any("shadow" in note.lower() for note in sites[0]["notes"])
