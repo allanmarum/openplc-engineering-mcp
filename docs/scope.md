@@ -2,9 +2,9 @@
 
 ## Current implementation
 
-The project is an experimental MCP server for local OpenPLC engineering operations. [Release contract revision 1](release-contract.md) freezes the thirteen-tool research interface. The current development surface is the eighteen-tool [development contract D1](development-contract.md), which adds project lifecycle operations. Neither document asserts that release qualification is complete.
+The project is an experimental MCP server for local OpenPLC engineering operations. [Release contract revision 1](release-contract.md) freezes the thirteen-tool research interface. The current development surface is the twenty-three-tool [development contract D2](development-contract.md), which adds project lifecycle and multilingual inspection/navigation operations. Neither document asserts that release qualification is complete.
 
-Project, execution-configuration, physical-I/O, data-type, POU, variable, and diagnostic inspection is read-only. Local write-capable operations are `update_pou`, compilation, and the D1 lifecycle tools (`create_project`, `update_project_metadata`, `clone_project`, `export_project`, `import_project`). Lifecycle source projects, import archives and destinations require authorized workspace roots. Metadata updates maintain a persistent recovery guard that blocks unsafe operations until a trusted operator recovers an incomplete transaction.
+Project, execution-configuration, physical-I/O, data-type, POU, variable, symbol, reference, and diagnostic inspection is read-only. Local write-capable operations are `update_pou`, compilation, and the lifecycle tools (`create_project`, `update_project_metadata`, `clone_project`, `export_project`, `import_project`). Lifecycle source projects, import archives and destinations require authorized workspace roots. Metadata updates maintain a persistent recovery guard that blocks unsafe operations until a trusted operator recovers an incomplete transaction.
 
 ## Project format
 
@@ -42,14 +42,17 @@ The implementation currently covers:
 - local current-format OpenPLC Editor project paths;
 - basic `project.json` metadata preconditions;
 - concise engineering overview and recognized physical project-file inspection;
+- language/capability discovery and LD/FBD engineering vocabulary;
 - configured execution Tasks and Program Instances;
 - selected device board and active local `DevicePin` mapping inspection;
 - project-defined data-type inspection from `datatypes/*.dt` files;
-- POU discovery;
-- POU content reading;
+- POU discovery with structured identity fields;
+- POU content reading with structured body/interface inspection (textual, hybrid, graphical);
 - Structured Text POU content replacement;
 - POU variable/interface discovery;
 - resource-level global variable inspection;
+- engineering symbol discovery (types, GVLs, globals, builtins, libraries, tasks, I/O, communication, POUs);
+- conservative reference, dependency, and symbol-name navigation;
 - CLI compilation;
 - process-local compiler diagnostics;
 - stdio MCP transport;
@@ -65,21 +68,22 @@ The current server does not provide:
 - writes to POUs in languages other than Structured Text;
 - project, execution, device, data-type, or resource-level configuration modification (except verified project/library metadata fields);
 - data-type creation, modification, deletion, or recursive resolution;
-- built-in IEC or OpenPLC library data-type discovery;
+- built-in IEC or OpenPLC library data-type discovery with full `.stlib` signatures;
 - standalone variable creation or modification tools (POU-local declarations can change through complete ST POU replacement);
-- project-wide variable or reference search;
+- project-wide free-text source search (symbol-name search only);
+- SFC load/save/inspect/compile as a real current-format language (upstream stub);
 - vendor-specific VPP configuration inspection or reinterpretation;
-- communication configuration or protocol-specific device inspection;
-- remote-device inspection;
+- communication configuration or protocol-specific device inspection beyond symbol indexing of stored objects;
+- remote-device inspection beyond symbol indexing;
 - deployment or upload;
 - project deletion;
-- named GVL tools;
+- named GVL mutation (read-only discovery only);
 - controller start/stop;
 - runtime or debug sessions;
 - live runtime execution or I/O state;
 - runtime variable reads;
 - variable forcing or releasing;
-- dependency analysis;
+- complete IEC type checking or full semantic dependency proof;
 - authentication;
 - HTTP transport.
 

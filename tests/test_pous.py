@@ -93,20 +93,12 @@ def test_list_pous_uses_current_source_representation(tmp_path: Path) -> None:
 
     pous = list_pous(str(project))
 
-    assert pous == [
-        {
-            "name": "Motor",
-            "type": "function-block",
-            "language": "st",
-            "path": "pous/function-blocks/Motor.st",
-        },
-        {
-            "name": "main",
-            "type": "program",
-            "language": "st",
-            "path": "pous/programs/main.st",
-        },
+    assert [(pou["name"], pou["type"], pou["language"], pou["path"]) for pou in pous] == [
+        ("Motor", "function-block", "st", "pous/function-blocks/Motor.st"),
+        ("main", "program", "st", "pous/programs/main.st"),
     ]
+    assert all(pou["body_kind"] == "textual" for pou in pous)
+    assert all(pou["analysis_completeness"] == "complete" for pou in pous)
 
 
 def test_json_only_pou_is_not_supported(tmp_path: Path) -> None:
@@ -128,13 +120,8 @@ def test_pou_names_are_deduplicated_globally(tmp_path: Path) -> None:
     pous = list_pous(str(project))
     motors = [pou for pou in pous if pou["name"] == "Motor"]
 
-    assert motors == [
-        {
-            "name": "Motor",
-            "type": "function-block",
-            "language": "st",
-            "path": "pous/function-blocks/Motor.st",
-        }
+    assert [(pou["type"], pou["language"], pou["path"]) for pou in motors] == [
+        ("function-block", "st", "pous/function-blocks/Motor.st")
     ]
 
 
@@ -144,14 +131,16 @@ def test_read_pou_returns_source_content(tmp_path: Path) -> None:
 
     pou = read_pou(str(project), "Motor")
 
-    assert pou == {
-        "name": "Motor",
-        "type": "function-block",
-        "language": "st",
-        "path": "pous/function-blocks/Motor.st",
-        "content": "FUNCTION_BLOCK Motor\nEND_FUNCTION_BLOCK\n",
-        "content_hash": sha256_token(b"FUNCTION_BLOCK Motor\nEND_FUNCTION_BLOCK\n"),
-    }
+    assert pou["name"] == "Motor"
+    assert pou["type"] == "function-block"
+    assert pou["language"] == "st"
+    assert pou["path"] == "pous/function-blocks/Motor.st"
+    assert pou["content"] == "FUNCTION_BLOCK Motor\nEND_FUNCTION_BLOCK\n"
+    assert pou["content_hash"] == sha256_token(b"FUNCTION_BLOCK Motor\nEND_FUNCTION_BLOCK\n")
+    assert pou["body_kind"] == "textual"
+    assert pou["body_text"] is not None
+    assert pou["graph"] is None
+    assert pou["analysis_completeness"] == "complete"
 
 
 def test_read_pou_rejects_unknown_name(tmp_path: Path) -> None:

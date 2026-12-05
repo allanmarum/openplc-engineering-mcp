@@ -17,11 +17,21 @@ OpenPLC Engineering MCP
         |
         +-- io.py ---------- active device board and local physical I/O mapping
         |
-        +-- pous.py -------- current OpenPLC POU source files
+        +-- pous.py -------- current OpenPLC POU source files and structured inspection
         |
         +-- variables.py --- POU and resource global variable declarations
         |
         +-- datatypes.py --- datatypes/*.dt
+        |
+        +-- languages.py --- language capability matrix and graphical vocabulary
+        |
+        +-- symbols.py ----- engineering symbol discovery
+        |
+        +-- references.py -- reference, dependency, and symbol search navigation
+        |
+        +-- graphical.py --- LD/FBD domain graph extraction
+        |
+        +-- lexical.py ----- comment/string-aware identifier scanning
         |
         +-- compiler.py ---- compilation and diagnostics
         |
@@ -104,9 +114,32 @@ Responsible for POU behavior:
 
 - discovering Programs, Function Blocks, and Functions from current POU source files;
 - reading POU content by domain name and returning an exact-byte content hash;
+- deriving structured identity fields (body kind, documentation, return type, analysis completeness);
 - mapping recognized source suffixes to reported languages;
 - returning deduplicated, sorted POU information;
 - replacing the complete content of one existing Structured Text POU with identity validation, required optimistic concurrency, and atomic single-file replacement.
+
+Structured inspection never mutates sources. Graphical domain extraction lives in `graphical.py`.
+
+### `openplc/languages.py`
+
+Responsible for the pinned language/capability matrix (`get_supported_languages`) and LD/FBD engineering vocabulary. It does not open project files.
+
+### `openplc/symbols.py`
+
+Responsible for engineering symbol discovery across elementary types, project data types, GVLs, globals, built-in names, libraries, tasks, instances, I/O aliases, communication objects, and POUs.
+
+### `openplc/references.py`
+
+Responsible for conservative reference/dependency/symbol-name navigation. It reuses `lexical.py` for comment/string-aware scanning and `graphical.py` for LD/FBD sites. ST/IL use sites are classified from statement-level assignment analysis against blanked body text; graphical sites use native node kinds (contact/coil/input-variable/output-variable/in-out/block). GVL members are resolved through the same symbol index as `list_symbols` (`Plant.SharedFlag` qualified identities). Completeness is always reported honestly as partial for non-type-checked analysis. Python/C++ sites remain unsupported and never become proven dependency edges.
+
+### `openplc/graphical.py`
+
+Responsible for parsing current-format POU envelopes and extracting LD/FBD domain graphs with stable node/port/edge identifiers.
+
+### `openplc/lexical.py`
+
+Responsible for blanking comments and string literals and extracting identifier and dotted qualified-name tokens for reference analysis. It is not a general IEC parser.
 
 ### `openplc/variables.py`
 
@@ -167,15 +200,25 @@ server.py
    ├── openplc.pous
    ├── openplc.variables
    ├── openplc.datatypes
+   ├── openplc.languages
+   ├── openplc.symbols
+   ├── openplc.references
    └── openplc.compiler
 
 openplc.overview ──► openplc.project, openplc.pous, openplc.datatypes,
                     openplc.variables, openplc.execution, openplc.io
 openplc.execution ─► openplc.project
 openplc.io ─────────► openplc.project
-openplc.pous ──────► openplc.project, openplc.compiler, openplc.recovery
+openplc.pous ──────► openplc.project, openplc.compiler, openplc.recovery, openplc.graphical
 openplc.variables ─► openplc.pous, openplc.project
 openplc.datatypes ─► openplc.project
+openplc.languages ─► (stdlib + MCP errors)
+openplc.symbols ───► openplc.project, openplc.datatypes, openplc.execution, openplc.io,
+                     openplc.variables, openplc.pous
+openplc.references ► openplc.project, openplc.pous, openplc.datatypes, openplc.variables,
+                     openplc.graphical, openplc.lexical, openplc.symbols, openplc.execution
+openplc.graphical ─► (stdlib + MCP errors)
+openplc.lexical ───► (stdlib)
 openplc.compiler ──► openplc.project, openplc.cli, openplc.recovery
 openplc.lifecycle ─► openplc.project, openplc.workspace, openplc.compiler, openplc.cli, openplc.recovery
 openplc.project ───► openplc.recovery
@@ -183,7 +226,7 @@ openplc.recovery ──► (stdlib + MCP errors)
 openplc.workspace ─► (stdlib + MCP errors)
 ```
 
-`project.py` does not depend on the execution, I/O, POU, variable, data-type, or compiler modules. It is the shared lower-level dependency for local project loading, current configuration-resource lookup, and recognized source-file discovery.
+`project.py` does not depend on the execution, I/O, POU, variable, data-type, language, symbol, reference, or compiler modules. It is the shared lower-level dependency for local project loading, current configuration-resource lookup, and recognized source-file discovery.
 
 There are no service, repository, adapter, client, project-version resolver, or one-file-per-tool layers.
 

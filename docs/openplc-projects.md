@@ -251,6 +251,24 @@ Because the target is resolved from its current-format filesystem identity and t
 
 OpenPLC Editor interaction limitation: the Editor watches POU files but only reloads a POU it considers saved/clean, and an Editor session holding unsaved state can later overwrite an MCP write. `update_pou()` is therefore not a synchronized co-editing workflow; the project should not be actively edited in the OpenPLC Editor at the same time.
 
+## Structured POU inspection
+
+`read_pou()` and `list_pous()` expose a common structured view on top of the exact persisted bytes:
+
+- `body_kind` is `textual` for ST/IL, `hybrid` for Python/C++, and `graphical` for LD/FBD;
+- `documentation` is the leading `(* ... *)` POU comment when present;
+- `return_type` is set for Functions;
+- `analysis_completeness` is `complete`, `partial`, or `unsupported`;
+- `read_pou()` also returns `body_text` and, for graphical languages, a domain `graph` of rungs/nodes/edges.
+
+For LD, the native body is `{ "name", "rungs": [...] }`. For FBD, it is `{ "name", "rung": { "nodes", "edges" } }`. The MCP domain graph preserves stable native node ids, edge endpoints/handles, contact/coil variants, block type and instance names, and port identifiers without requiring agents to interpret raw React Flow JSON. Unknown upstream fields remain in `content`/`content_hash` and are never rewritten during inspection.
+
+Reference navigation reports textual `line`/`column` against `body_text` (the extracted body after declarations), not the full file offset. Graphical references report `node_id`/`rung_id` from the domain graph.
+
+SFC has no mapped current-format file extension and is not loadable, saveable, inspectable, or compilable as a real language at the pinned revision. See [`tools.md`](tools.md#get_supported_languages).
+
+Python and C++ bodies are returned as text; the MCP does not execute project code and does not claim complete semantic resolution for dynamic host-language references.
+
 ## POU variable declarations
 
 `list_variables()` in `openplc/variables.py` operates on the current source file selected by `read_pou()`.

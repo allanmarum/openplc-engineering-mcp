@@ -42,17 +42,22 @@ async def test_server_and_tools_are_discoverable(client: Client) -> None:
         "compile_project",
         "create_project",
         "export_project",
+        "find_references",
+        "get_dependencies",
         "get_diagnostics",
         "get_execution_configuration",
         "get_io_configuration",
         "get_project_overview",
         "get_project_structure",
+        "get_supported_languages",
         "import_project",
         "list_datatypes",
         "list_global_variables",
         "list_pous",
+        "list_symbols",
         "list_variables",
         "read_pou",
+        "search_symbols",
         "update_pou",
         "update_project_metadata",
         "validate_project",
@@ -77,6 +82,16 @@ async def test_server_and_tools_are_discoverable(client: Client) -> None:
     assert tools["list_variables"].annotations
     assert tools["list_variables"].annotations.read_only_hint is True
     assert tools["list_variables"].annotations.open_world_hint is False
+    assert tools["get_supported_languages"].annotations
+    assert tools["get_supported_languages"].annotations.read_only_hint is True
+    assert tools["list_symbols"].annotations
+    assert tools["list_symbols"].annotations.read_only_hint is True
+    assert tools["find_references"].annotations
+    assert tools["find_references"].annotations.read_only_hint is True
+    assert tools["get_dependencies"].annotations
+    assert tools["get_dependencies"].annotations.read_only_hint is True
+    assert tools["search_symbols"].annotations
+    assert tools["search_symbols"].annotations.read_only_hint is True
     assert all(tool.annotations and tool.annotations.open_world_hint is False for tool in listed.tools)
     write_tools = {
         "clone_project",
@@ -335,14 +350,18 @@ async def test_read_pou_returns_structured_content(client: Client, tmp_path: Pat
     )
 
     assert not result.is_error
-    assert result.structured_content == {
-        "name": "main",
-        "type": "program",
-        "language": "st",
-        "path": "pous/programs/main.st",
-        "content": "PROGRAM main\nEND_PROGRAM\n",
-        "content_hash": sha256_token(b"PROGRAM main\nEND_PROGRAM\n"),
-    }
+    assert result.structured_content is not None
+    payload = result.structured_content
+    assert payload["name"] == "main"
+    assert payload["type"] == "program"
+    assert payload["language"] == "st"
+    assert payload["path"] == "pous/programs/main.st"
+    assert payload["content"] == "PROGRAM main\nEND_PROGRAM\n"
+    assert payload["content_hash"] == sha256_token(b"PROGRAM main\nEND_PROGRAM\n")
+    assert payload["body_kind"] == "textual"
+    assert payload["body_text"] is not None
+    assert payload["graph"] is None
+    assert payload["analysis_completeness"] == "complete"
 
 
 @pytest.mark.anyio
