@@ -435,20 +435,30 @@ Unknown `kinds` values are tool errors. Result `completeness` is `partial` becau
 Input:
 
 - `project_path: str`;
-- `symbol_name: str`;
+- `symbol_name: str` — simple or dotted qualified name (for example `Plant.SharedFlag`);
 - `symbol_kind: str | None` — optional disambiguator when names collide;
 - `direction: str` — `incoming` (default), `outgoing`, or `both`;
 - `pou_name: str | None` — required for `outgoing`/`both`.
+
+Direction semantics:
+
+| Direction | Meaning |
+| --- | --- |
+| `incoming` | Sites in project POUs that mention the symbol. When `pou_name` is set, sites inside that POU are omitted. |
+| `outgoing` | Sites inside `pou_name` that mention the symbol (requires `pou_name`). |
+| `both` | Every site that mentions the symbol across the project, each site once (requires `pou_name` for API symmetry). |
 
 Returns:
 
 - `target` — name, resolved kind, resolution (`resolved` / `ambiguous` / `unresolved`), and candidate kinds;
 - `direction`;
-- `references` — sites with `pou_name`, `pou_language`, `kind` (`call`, `instantiate`, `type`, `read`, `write`, `graph_node`, `task_program`, `unresolved`, …), `line`/`column` or `node_id`/`rung_id`, `scope`, `resolution`, and `notes`;
+- `references` — sites with `pou_name`, `pou_language`, `kind` (`call`, `instantiate`, `type`, `read`, `write`, `qualified_read`, `qualified_write`, `graph_node`, `task_program`, `unresolved`, …), `line`/`column` or `node_id`/`rung_id`, `scope`, `resolution`, and `notes`;
 - `completeness` — always `partial` for this conservative analysis;
 - `limitations`.
 
-Analysis is comment- and string-aware for textual bodies and walks native LD/FBD domain graphs for graphical bodies. IEC identifier matching is case-insensitive. Ambiguous project names require `symbol_kind` for a resolved target. Local variable shadowing of a global symbol is reported in `notes` rather than silently claimed as a global resolution. Python/C++ dynamic references are `unsupported`/`unresolved`, never proven complete.
+Coordinates: `line` and `column` are **1-based against `read_pou().body_text`** (the extracted body region after declarations), not the full persisted file. Graphical sites use stable `node_id` / `rung_id` instead of line/column.
+
+Analysis is comment- and string-aware for textual bodies and walks native LD/FBD domain graphs for graphical bodies. IEC identifier matching is case-insensitive. ST/IL assignment analysis distinguishes reads, writes, calls, named parameter associations, and multiline statements conservatively. LD contacts are reads; coils and FBD output/in-out variable nodes are writes; FBD input-variable nodes are reads; connector/continuation labels are not treated as engineering symbols. Ambiguous project names require `symbol_kind` for a resolved target. Local variable shadowing of a global symbol and unqualified access to GVL members are reported in `notes` rather than silently claimed as a global resolution. Python/C++ dynamic references are `unsupported`/`unresolved`, never proven complete. Unreadable or malformed POUs are listed in `limitations` rather than omitted silently.
 
 ## `get_dependencies`
 
@@ -457,7 +467,9 @@ Input:
 - `project_path: str`;
 - `pou_name: str`.
 
-Returns `root`, outbound `dependencies`, inbound `reverse_dependencies`, `completeness` (`partial`), and `limitations`. Each edge carries `source`, `target`, `kind`, and a `site` in the same shape as `find_references`. Task/Program Instance bindings appear as `task_program` edges. Library internals are not expanded.
+Returns `root`, outbound `dependencies`, inbound `reverse_dependencies`, `completeness` (`partial`), and `limitations`. Each edge carries `source`, `target`, `kind`, and a `site` in the same shape as `find_references`.
+
+Outbound and reverse edges use the same resolution rules: only proven project-symbol relationships (calls, FB instances, type references, global/GVL reads/writes, task program bindings) are reported. Python and C++ lexical occurrences are never promoted to proven dependencies in either direction. Reverse edges for a POU require `call` / `instantiate` / `type` / `task_program` kinds — a local variable that merely shares a name is not a reverse dependency. Task/Program Instance bindings appear as `task_program` edges. Library internals are not expanded.
 
 ## `search_symbols`
 

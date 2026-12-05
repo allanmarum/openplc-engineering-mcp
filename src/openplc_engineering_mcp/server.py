@@ -124,9 +124,7 @@ def read_pou(project_path: str, pou_name: str) -> PouContent:
 
 
 @mcp.tool(annotations=_LOCAL_WRITE)
-def update_pou(
-    project_path: str, pou_name: str, content: str, expected_content_hash: str
-) -> UpdatePouResult:
+def update_pou(project_path: str, pou_name: str, content: str, expected_content_hash: str) -> UpdatePouResult:
     """Replace the complete content of an existing Structured Text POU.
 
     The POU is selected by domain name; the caller never supplies a filesystem
@@ -173,8 +171,11 @@ def find_references(
 ) -> FindReferencesResult:
     """Find incoming or outgoing references to a project symbol with resolution status.
 
-    Uncertainty is scoped to the queried symbol. Python/C++ dynamic references
-    are reported as unsupported rather than proven.
+    direction=incoming lists sites that mention the symbol (optionally excluding
+    pou_name). direction=outgoing lists sites inside pou_name that mention the
+    symbol. direction=both lists each site once across the project. line/column
+    are 1-based against read_pou body_text. Uncertainty is scoped to the queried
+    symbol; Python/C++ dynamic references are unsupported rather than proven.
     """
     return inspect_find_references(
         project_path,
@@ -187,7 +188,11 @@ def find_references(
 
 @mcp.tool(annotations=_READ_ONLY)
 def get_dependencies(project_path: str, pou_name: str) -> GetDependenciesResult:
-    """Return outgoing and incoming project-level dependencies for one POU."""
+    """Return outgoing and incoming project-level dependencies for one POU.
+
+    Only proven project-symbol relationships are reported. Python/C++ lexical
+    occurrences are never treated as dependencies in either direction.
+    """
     return inspect_get_dependencies(project_path, pou_name)
 
 
@@ -199,9 +204,7 @@ def search_symbols(
     case_sensitive: bool = False,
 ) -> SearchSymbolsResult:
     """Search project engineering symbols by name or qualified name."""
-    return inspect_search_symbols(
-        project_path, query, kinds=kinds, case_sensitive=case_sensitive
-    )
+    return inspect_search_symbols(project_path, query, kinds=kinds, case_sensitive=case_sensitive)
 
 
 @mcp.tool(annotations=_READ_ONLY)

@@ -118,13 +118,13 @@ def _split_body_and_variables(
 
     var_start = _VAR_START_RE.search(region)
     if var_start is None:
-        return None, region.strip("\n")
+        return None, region.strip("\r\n")
 
     # Graphical bodies start at column-0 '{' after declarations.
     graphical = _GRAPHICAL_BODY_START_RE.search(region, var_start.start())
     if graphical is not None:
-        variables = region[var_start.start() : graphical.start()].rstrip("\n")
-        body = region[graphical.start() :].strip("\n")
+        variables = region[var_start.start() : graphical.start()].rstrip("\r\n")
+        body = region[graphical.start() :].strip("\r\n")
         return variables, body
 
     # Textual/hybrid: body after last END_VAR, or after var start if none.
@@ -132,14 +132,14 @@ def _split_body_and_variables(
     if end_vars:
         last = end_vars[-1]
         variables = region[var_start.start() : last.end()]
-        body = region[last.end() :].strip("\n")
+        body = region[last.end() :].strip("\r\n")
         return variables, body
 
     # Unterminated or empty interface: treat remaining as body after var keyword line.
     line_end = region.find("\n", var_start.start())
     if line_end == -1:
         return region[var_start.start() :], ""
-    return region[var_start.start() :], region[line_end + 1 :].strip("\n")
+    return region[var_start.start() :], region[line_end + 1 :].strip("\r\n")
 
 
 def _node_ports(node: dict[str, Any]) -> list[GraphPort]:
@@ -365,9 +365,7 @@ def parse_pou_envelope(content: str, pou_type: str, pou_name: str, language: str
         try:
             raw = json.loads(body_text) if body_text.strip() else None
         except json.JSONDecodeError as exc:
-            raise ToolError(
-                f'Could not parse graphical body for POU "{pou_name}": {exc.msg}'
-            ) from exc
+            raise ToolError(f'Could not parse graphical body for POU "{pou_name}": {exc.msg}') from exc
         if raw is None:
             raw = {} if language == "ld" else {"rung": {"nodes": [], "edges": []}}
         if not isinstance(raw, dict):
@@ -395,11 +393,7 @@ def parse_pou_envelope(content: str, pou_type: str, pou_name: str, language: str
 
         # Preserve unknown upstream fields: they remain in content/content_hash.
         unknown_keys = sorted(
-            key
-            for key in raw
-            if key not in (
-                ("name", "rungs") if language == "ld" else ("name", "rung")
-            )
+            key for key in raw if key not in (("name", "rungs") if language == "ld" else ("name", "rung"))
         )
         if unknown_keys:
             limitations.append(
@@ -428,9 +422,7 @@ def parse_pou_envelope(content: str, pou_type: str, pou_name: str, language: str
     return {
         "documentation": documentation,
         "return_type": (
-            _declaration_return_type(content, pou_type, pou_name)
-            if pou_type == "function"
-            else None
+            _declaration_return_type(content, pou_type, pou_name) if pou_type == "function" else None
         ),
         "body_kind": body_kind,
         "body_text": body_text,

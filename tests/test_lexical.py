@@ -4,6 +4,7 @@ from openplc_engineering_mcp.openplc.lexical import (
     blank_trivia,
     find_identifier_occurrences,
     tokenize_identifiers,
+    tokenize_qualified_names,
 )
 
 
@@ -46,3 +47,33 @@ def test_find_identifier_ignores_commented_occurrence() -> None:
     matches = find_identifier_occurrences(content, "main")
     assert len(matches) == 1
     assert matches[0].line == 4
+
+
+def test_qualified_name_tokenization() -> None:
+    content = "Plant.SharedFlag := TRUE;\nOther.x := FALSE;"
+    tokens = tokenize_qualified_names(content)
+    texts = [token.text for token in tokens]
+    assert "Plant.SharedFlag" in texts
+    assert "Other.x" in texts
+
+
+def test_find_qualified_and_simple_member() -> None:
+    content = "Plant.SharedFlag := TRUE;\nSharedFlag := FALSE;"
+    qualified = find_identifier_occurrences(content, "Plant.SharedFlag")
+    assert len(qualified) == 1
+    assert qualified[0].column == 1
+
+    simple = find_identifier_occurrences(content, "SharedFlag")
+    # Both the member segment inside the qualified name and the standalone use.
+    assert len(simple) == 2
+    assert simple[0].column == 7  # inside Plant.SharedFlag
+    assert simple[1].line == 2
+
+
+def test_call_boundary_does_not_join_qualified_name() -> None:
+    content = "foo().bar := 1;"
+    tokens = tokenize_qualified_names(content)
+    texts = [token.text for token in tokens]
+    assert "foo" in texts
+    assert "bar" in texts
+    assert "foo().bar" not in texts

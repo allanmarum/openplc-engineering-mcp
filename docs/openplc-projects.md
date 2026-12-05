@@ -263,6 +263,8 @@ OpenPLC Editor interaction limitation: the Editor watches POU files but only rel
 
 For LD, the native body is `{ "name", "rungs": [...] }`. For FBD, it is `{ "name", "rung": { "nodes", "edges" } }`. The MCP domain graph preserves stable native node ids, edge endpoints/handles, contact/coil variants, block type and instance names, and port identifiers without requiring agents to interpret raw React Flow JSON. Unknown upstream fields remain in `content`/`content_hash` and are never rewritten during inspection.
 
+Reference navigation reports textual `line`/`column` against `body_text` (the extracted body after declarations), not the full file offset. Graphical references report `node_id`/`rung_id` from the domain graph.
+
 SFC has no mapped current-format file extension and is not loadable, saveable, inspectable, or compilable as a real language at the pinned revision. See [`tools.md`](tools.md#get_supported_languages).
 
 Python and C++ bodies are returned as text; the MCP does not execute project code and does not claim complete semantic resolution for dynamic host-language references.

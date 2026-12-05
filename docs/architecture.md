@@ -131,7 +131,7 @@ Responsible for engineering symbol discovery across elementary types, project da
 
 ### `openplc/references.py`
 
-Responsible for conservative reference/dependency/symbol-name navigation. It reuses `lexical.py` for comment/string-aware scanning and `graphical.py` for LD/FBD sites. Completeness is always reported honestly as partial for non-type-checked analysis.
+Responsible for conservative reference/dependency/symbol-name navigation. It reuses `lexical.py` for comment/string-aware scanning and `graphical.py` for LD/FBD sites. ST/IL use sites are classified from statement-level assignment analysis against blanked body text; graphical sites use native node kinds (contact/coil/input-variable/output-variable/in-out/block). GVL members are resolved through the same symbol index as `list_symbols` (`Plant.SharedFlag` qualified identities). Completeness is always reported honestly as partial for non-type-checked analysis. Python/C++ sites remain unsupported and never become proven dependency edges.
 
 ### `openplc/graphical.py`
 
@@ -139,7 +139,7 @@ Responsible for parsing current-format POU envelopes and extracting LD/FBD domai
 
 ### `openplc/lexical.py`
 
-Responsible for blanking comments and string literals and extracting identifier tokens for reference analysis. It is not a general IEC parser.
+Responsible for blanking comments and string literals and extracting identifier and dotted qualified-name tokens for reference analysis. It is not a general IEC parser.
 
 ### `openplc/variables.py`
 
