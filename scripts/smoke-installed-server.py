@@ -20,7 +20,7 @@ from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.types import TextContent
 
-SOURCE = "PROGRAM MAIN\nEND_PROGRAM\n"
+SOURCE = "PROGRAM MAIN\nVAR\n    a, b : INT;\nEND_VAR\nEND_PROGRAM\n"
 REPLACEMENT = "PROGRAM MAIN\n    (* updated by the installed server *)\nEND_PROGRAM\n"
 
 
@@ -80,6 +80,20 @@ async def smoke(command: str, project: Path) -> None:
                     raise RuntimeError(f"read_pou failed: {payload}")
                 if payload["content_hash"] != sha256_token(SOURCE.encode()):
                     raise RuntimeError(f"read_pou hash mismatch: {payload}")
+
+                if os.environ.get("OPENPLC_MCP_NATIVE_ROOT"):
+                    is_error, payload, _ = await call(
+                        "list_variables", {"project_path": str(project), "pou_name": "MAIN"}
+                    )
+                    expected = [
+                        {
+                            "name": name, "class": "local", "type": "INT", "location": None,
+                            "initial_value": None, "documentation": None,
+                        }
+                        for name in ("a", "b")
+                    ]
+                    if is_error or payload != {"result": expected}:
+                        raise RuntimeError(f"installed native variable inspection failed: {payload}")
 
                 is_error, payload, _ = await call(
                     "update_pou",

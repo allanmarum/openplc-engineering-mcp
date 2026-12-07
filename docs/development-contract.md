@@ -1,21 +1,21 @@
 # Expanded development contract
 
-Contract series: **D1**, established on **2026-11-17**. Maintenance revision: **D3 (draft, incomplete)** — POU lifecycle development; no OpenPLC pin change. D2 remains the predecessor, not replaced as a qualified release.
+Contract series: **D1**, established on **2026-11-17**. Maintenance revision: **D4 (draft, second native-first increment)** — native parsing, POU creation and built-in catalog reuse; no OpenPLC pin change. D3 remains the incomplete POU lifecycle predecessor. D2 remains the predecessor, not replaced as a qualified release.
 
 This is the **development** contract for the expanded OpenPLC Engineering MCP series. It is not a qualified release announcement and does not replace or mutate [release contract revision 1](release-contract.md). Revision 1 and its research-release evidence remain frozen in version control under their original source revision.
 
 ## Relationship to revision 1
 
-| Item | Revision 1 (research release) | Development series D1 → D3 (draft) |
+| Item | Revision 1 (research release) | Development series D1 → D4 (draft) |
 | --- | --- | --- |
 | Status | Frozen scope for the thirteen-tool research interface | Evolving development surface |
-| Tool count | Exactly thirteen | Twenty-seven (D2 + four POU lifecycle tools; D3 draft) |
+| Tool count | Exactly thirteen | Twenty-seven (D2 + four POU lifecycle tools; D4 draft) |
 | OpenPLC pin | `f0bb418b9c3419e573dece4222558570f6a31378` (4.2.12) | `cc4b3bf874628deae0cdf71bc1ac20ec18ee342a` (v4.4.0) |
 | Qualified release claim | Qualification criteria defined; do not relabel development work as that release | No qualified-release claim |
 
 Historical qualification records and experiment evidence that cite revision 1 stay tied to that commit. Do not rewrite them to point at D1/D2.
 
-## Public tool surface (D3 draft)
+## Public tool surface (D4 draft)
 
 The server exposes the following tools over local stdio through the official MCP Python SDK. Detailed parameters, return schemas, errors, and operation semantics remain in [MCP tools](tools.md).
 
@@ -49,7 +49,22 @@ The server exposes the following tools over local stdio through the official MCP
 | `export_project` | Write an MCP current-format ZIP package |
 | `import_project` | Read an MCP package into a new directory |
 
-The discovery assertion in `tests/test_server.py` must match this exact set. Adding, removing, or renaming a tool requires an explicit contract revision of this document (D3 → D4, …).
+The discovery assertion in `tests/test_server.py` must match this exact set. Adding, removing, or renaming a tool requires an explicit contract revision of this document (D4 → D5, …).
+
+## D4 native-first development rule
+
+OpenPLC is authoritative for engineering semantics. Prefer the official CLI,
+then an existing native function/service, then a minimal adapter, then an
+upstream improvement. Custom engineering logic is a last resort; MCP-specific
+authorization, process orchestration, revisions, transactions and recovery
+remain local responsibilities.
+
+D4 replaces the local variable declaration and datatype parsers with direct
+calls to the pinned upstream source through a private, versioned JSON/stdin
+bridge. It adds no public tools and retains D3 mutation and scope boundaries.
+Native parser errors are not replaced with fallback results. Canonical POU creation, new identifiers, structured declarations, graphical body shape checks and bundled signatures also use upstream implementations. See the
+[installation, audit and limitations](native-first.md). D4 is not a
+qualification of the incomplete D3 graphical/reference features.
 
 ## Upstream baseline (D1 / D2)
 
@@ -77,12 +92,12 @@ Machine-readable pins live in [`environment/validation.json`](https://github.com
 | Variable declarations and named GVLs | Named GVLs via `list_symbols`; resource globals via `list_global_variables` |
 | Custom types (`.dt`) | Native |
 | Tasks and Program Instances | Native |
-| Built-in/optional library references | Names via `list_symbols`; full `.stlib` signatures not installed in MCP |
+| Built-in/optional library references | Native built-in names and available bundled signatures via `list_symbols`; unique optional-archive matches expose callable signatures; semantic resolution remains partial |
 | Device and I/O configuration | Native |
 | Compilation | Native (`openplc-cli compile`) |
 | Upload / runtime lifecycle / debug | Native in CLI; **not yet exposed** as MCP tools |
 | Project create / metadata / clone / package import-export | Native via lifecycle tools |
-| Multilingual mutation (non-ST) | **Partial, unqualified D3 draft**; textual/hybrid creation and field edits, empty graphical creation only |
+| Multilingual mutation (non-ST) | **Partial, unqualified D3 draft**; textual/hybrid creation and field edits, serial LD and acyclic FBD graph-spec authoring subset |
 | Runtime behavioral qualification | **NOT_YET_QUALIFIED** for Feature 02 offline surface |
 
 ## Workspace and mutation boundary (D1 / D2)

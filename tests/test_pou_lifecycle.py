@@ -326,3 +326,21 @@ def test_refactor_stale_hash_and_collision_do_not_write(project: Path) -> None:
     with pytest.raises(ToolError, match="name already exists"):
         rename_pou(str(project), "OriginalBlock", "tAkEn", created["content_hash"], True)
     assert read_pou(str(project), "OriginalBlock")["content_hash"] == created["content_hash"]
+
+
+def test_native_creation_rejects_reserved_pou_name(project: Path) -> None:
+    with pytest.raises(ToolError, match="reserved word"):
+        create_pou(str(project), "IF", "program", "st", True)
+    assert not list((project / "pous/programs").iterdir())
+
+
+def test_native_creation_and_signature_edit_reject_invalid_declarations(project: Path) -> None:
+    invalid = "VAR_EXTERNAL\n    sharedValue : INT := 1;\nEND_VAR"
+    with pytest.raises(ToolError, match="Initial Value"):
+        create_pou(str(project), "Demo", "program", "st", True, declarations_text=invalid)
+    assert not list((project / "pous/programs").iterdir())
+    created = create_pou(str(project), "Demo", "program", "st", True)
+    before = read_pou(str(project), "Demo")
+    with pytest.raises(ToolError, match="Initial Value"):
+        update_pou(str(project), "Demo", None, created["content_hash"], declarations_text=invalid)
+    assert read_pou(str(project), "Demo") == before

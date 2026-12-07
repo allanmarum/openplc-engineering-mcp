@@ -1,10 +1,11 @@
 """Domain graph extraction for native LD and FBD POU bodies."""
 
-import json
-import re
 from typing import Any, Literal, TypedDict
 
 from mcp.server.mcpserver.exceptions import ToolError
+
+from openplc_engineering_mcp.openplc.native_bridge import invoke_native
+from openplc_engineering_mcp.openplc.pou_source import split_source
 
 BodyKind = Literal["textual", "hybrid", "graphical"]
 
@@ -54,101 +55,6 @@ class POUEnvelope(TypedDict):
     graph: DomainGraph | None
     analysis_completeness: Literal["complete", "partial", "unsupported"]
     analysis_limitations: list[str]
-
-
-_DOCUMENTATION_RE = re.compile(r"^[\s\ufeff]*\(\*\s*(.*?)\s*\*\)\s*\n", re.DOTALL)
-_DECLARATION_RE = re.compile(
-    r"^[\s\ufeff]*(PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+(\w+)(?:\s*:\s*(\w+))?",
-    re.IGNORECASE,
-)
-_GRAPHICAL_BODY_START_RE = re.compile(r"^\{", re.MULTILINE)
-_VAR_START_RE = re.compile(
-    r"^\s*(VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_EXTERNAL|VAR_TEMP|VAR_GLOBAL|VAR)\b",
-    re.IGNORECASE | re.MULTILINE,
-)
-
-
-def _strip_documentation(content: str) -> tuple[str, str | None]:
-    match = _DOCUMENTATION_RE.match(content)
-    if match is None:
-        return content, None
-    return content[match.end() :], match.group(1).strip() or None
-
-
-def _find_end_keyword(content: str, pou_type: str) -> str:
-    return {
-        "program": "END_PROGRAM",
-        "function-block": "END_FUNCTION_BLOCK",
-        "function": "END_FUNCTION",
-    }[pou_type]
-
-
-def _declaration(content: str, pou_type: str, pou_name: str) -> tuple[str, str | None, int]:
-    remaining, documentation = _strip_documentation(content)
-    keyword = {
-        "program": "PROGRAM",
-        "function-block": "FUNCTION_BLOCK",
-        "function": "FUNCTION",
-    }[pou_type]
-    match = _DECLARATION_RE.match(remaining)
-    if match is None or match.group(1).upper() != keyword.upper():
-        raise ToolError(f'Could not parse POU declaration for "{pou_name}"')
-    if match.group(2) != pou_name:
-        raise ToolError(f'POU declaration name mismatch for "{pou_name}"')
-    return_type = match.group(3) if match.group(3) else None
-    if pou_type == "function" and return_type is None:
-        raise ToolError(f'Function "{pou_name}" must declare a return type')
-    return remaining, documentation, match.end()
-
-
-def _split_body_and_variables(
-    remaining: str,
-    declaration_end: int,
-    pou_type: str,
-    language: str,
-) -> tuple[str | None, str]:
-    """Return (variables_text, body_text)."""
-    end_keyword = _find_end_keyword("", pou_type)
-    # The native hybrid parser strips only the trailing END keyword. An
-    # occurrence inside Python/C++ source is not the envelope terminator.
-    end_pattern = rf"\b{end_keyword}\b"
-    if language in ("python", "cpp"):
-        end_pattern += r"\s*\Z"
-    end_match = re.search(end_pattern, remaining[declaration_end:], re.IGNORECASE)
-    if end_match is None:
-        raise ToolError(f"POU is missing {end_keyword}")
-    after_decl = declaration_end
-    end_index = declaration_end + end_match.start()
-    region = remaining[after_decl:end_index]
-
-    var_start = _VAR_START_RE.search(region)
-    if var_start is None:
-        return None, region.strip("\r\n")
-
-    # Graphical bodies start at column-0 '{' after declarations.
-    graphical = (
-        _GRAPHICAL_BODY_START_RE.search(region, var_start.start())
-        if language in ("ld", "fbd")
-        else None
-    )
-    if graphical is not None:
-        variables = region[var_start.start() : graphical.start()].rstrip("\r\n")
-        body = region[graphical.start() :].strip("\r\n")
-        return variables, body
-
-    # Textual/hybrid: body after last END_VAR, or after var start if none.
-    end_vars = list(re.finditer(r"\bEND_VAR\b", region, re.IGNORECASE))
-    if end_vars:
-        last = end_vars[-1]
-        variables = region[var_start.start() : last.end()]
-        body = region[last.end() :].strip("\r\n")
-        return variables, body
-
-    # Unterminated or empty interface: treat remaining as body after var keyword line.
-    line_end = region.find("\n", var_start.start())
-    if line_end == -1:
-        return region[var_start.start() :], ""
-    return region[var_start.start() :], region[line_end + 1 :].strip("\r\n")
 
 
 def _node_ports(node: dict[str, Any]) -> list[GraphPort]:
@@ -364,21 +270,21 @@ def parse_pou_envelope(content: str, pou_type: str, pou_name: str, language: str
             "analysis_limitations": [f'Language "{language}" is not supported for structured inspection.'],
         }
 
-    remaining, documentation, decl_end = _declaration(content, pou_type, pou_name)
-    _variables_text, body_text = _split_body_and_variables(remaining, decl_end, pou_type, language)
+    envelope = split_source(content, pou_type, pou_name, language)
+    doc = envelope.documentation.lstrip("\ufeff").strip()
+    documentation = doc[2:-2].strip() or None if doc else None
+    body_text = envelope.body.strip("\r\n")
 
     limitations: list[str] = []
     graph: DomainGraph | None = None
 
     if body_kind == "graphical":
         try:
-            raw = json.loads(body_text) if body_text.strip() else None
-        except json.JSONDecodeError as exc:
-            raise ToolError(f'Could not parse graphical body for POU "{pou_name}": {exc.msg}') from exc
-        if raw is None:
-            raw = {} if language == "ld" else {"rung": {"nodes": [], "edges": []}}
+            raw = invoke_native("parse_graphical_body", body_text, language=language)
+        except ToolError as exc:
+            raise ToolError(f'Could not parse graphical body for POU "{pou_name}": {exc}') from exc
         if not isinstance(raw, dict):
-            raise ToolError(f'Graphical body for POU "{pou_name}" must be a JSON object')
+            raise ToolError("Invalid native graphical body response")
 
         rungs: list[GraphRung] = []
         incomplete: str | None = None
@@ -430,22 +336,10 @@ def parse_pou_envelope(content: str, pou_type: str, pou_name: str, language: str
 
     return {
         "documentation": documentation,
-        "return_type": (
-            _declaration_return_type(content, pou_type, pou_name) if pou_type == "function" else None
-        ),
+        "return_type": envelope.return_type,
         "body_kind": body_kind,
         "body_text": body_text,
         "graph": graph,
         "analysis_completeness": completeness,
         "analysis_limitations": limitations,
     }
-
-
-def _declaration_return_type(content: str, pou_type: str, pou_name: str) -> str | None:
-    if pou_type != "function":
-        return None
-    remaining, _, _ = _declaration(content, pou_type, pou_name)
-    match = _DECLARATION_RE.match(remaining)
-    if match is None:
-        return None
-    return match.group(3)

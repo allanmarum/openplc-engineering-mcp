@@ -1,0 +1,199 @@
+# D4: Native-first architecture (second increment)
+
+Status: **development draft**, not a qualified release. The pinned OpenPLC
+Editor 4.4.0, STruC++ 0.8.1 and Runtime v4 target are unchanged. The public
+27-tool MCP interface is unchanged.
+
+## Boundary and decision rule
+
+Use the official CLI when it exposes the operation; otherwise call the
+original upstream service, parser, serializer or store action. Add only a
+thin adapter. Prefer a small upstream change over a second engineering
+implementation. Local implementation is justified for MCP contracts,
+authorization, containment, revision tokens, staging, rollback, recovery,
+process management, auditability and explicit conservative safety checks.
+
+```text
+MCP client -> Python MCP server -> official OpenPLC CLI (create/compile)
+                               -> JSON/stdin native bridge -> pinned OpenPLC modules
+                               -> workspace/revision/transaction policy
+```
+
+The bridge delegates variable and datatype parsing to
+`parseVariableDeclarations` and `parseDataTypeFromText`. New POU identities,
+file destinations, empty bodies, serialization and structured declarations
+use the native identifier validator, extension mapping, factory, serializer
+and variable-set validator. Graphical body recognition uses the native shape
+predicate; domain projection remains local. Built-in symbols and signatures
+use the pinned registry, keyword table and native archive/pin resolvers.
+Private round-trip operations provide compatibility evidence.
+These are not new MCP tools. Native errors propagate instead of silently
+falling back to another grammar. The public variable and datatype result
+shapes are mapped from the native model; the datatype filename mismatch
+diagnostic now uses native wording. No code in PLC bodies is executed.
+
+The bridge receives source text and bounded operation parameters, not paths
+to agent projects. Python keeps path checks and exact source envelopes
+(including untouched bytes when editing). It uses a fixed, one-shot Node
+process with a timeout and a versioned JSON protocol. A missing or
+incompatible installation fails closed when native parsing is required.
+The administrator must install the bridge in a trusted, non-project
+directory and control its environment; revision/lock/version checks are
+not a sandbox or attestation of arbitrary installed dependency bytes.
+
+## Installation
+
+The existing full environment bootstrap now supplies native bridge settings
+to its tests. For parser-only development, install the same pins without
+Electron or a compiler build:
+
+```sh
+python3 scripts/bootstrap-validation.py --root /absolute/path/native-env --bridge-only
+export OPENPLC_MCP_NATIVE_ROOT=/absolute/path/native-env/openplc-editor
+export OPENPLC_MCP_NODE=/absolute/path/native-env/node-v22.23.5-linux-x64/bin/node
+uv sync --locked
+uv run pytest
+```
+
+The native root and Node executable must also be available in the environment of an
+installed MCP server. The first is a clean checkout at the pinned revision;
+the second is the absolute pinned Node executable (or it may be on PATH).
+The existing lockfile provides ts-node, TypeScript, and tsconfig-paths
+4.2.0 (integrity in the pinned upstream package lock) for loading original
+source modules and resolving the upstream aliases. No new dependency lock,
+vendored upstream implementation, npm install with scripts, or moving
+upstream version is introduced. Use the existing full bootstrap for CLI
+create/compile qualification.
+
+## Native reuse audit
+
+Scope: all modules in `src/openplc_engineering_mcp/openplc/`, compared to
+the pinned upstream tree. "Later" means a proposed migration, not
+implemented or qualified by this increment. CLI `inspect` only implements
+I/O image inspection, not arbitrary source/model navigation.
+
+| Module | Current role / duplicated rule | Native counterpart / CLI | D4 disposition and required tests |
+| --- | --- | --- | --- |
+| `__init__.py` | Package marker | None | Retain. Import/packaging smoke. |
+| `cli.py` | Process launch, timeout and tree cleanup | Official CLI | Retain process boundary. Timeout/cancellation tests. |
+| `compiler.py` | Compile, diagnostics, project lock | `cli/commands/build.ts` | Retain CLI orchestration; do not transpile locally. Test native compile and lock/diagnostics. |
+| `project.py` | Recognized file scanning, metadata, project type, containment and hash | `backend/editor/services/project-service`, `parseProjectFiles`, `cli/project/load.ts`, store | Native snapshot parser and in-memory store loading verified on a CLI-created FBD project; public project reader migration remains open. Retain exact byte and path checks. Test malformed, symlink and metadata revisions. |
+| `overview.py` | MCP summary composition | Native project model | Retain result composition; inherit native inspection results. Contract tests. |
+| `pous.py` | POU identity, extension/folder mappings, envelope inspection, revision and atomic writes | `pou-file-extensions.ts`, `pou-text-parser.ts`, POU service | Creation destinations use native mappings; retain discovery, file policy and atomic publication. Test all 14 combinations, exact bytes and invalid identities. |
+| `pou_source.py` | Lossless split, local identity/envelope rules and serializer | `matchPouHeader`, `extractVariablesSection`, `serializePouToText`, signature serializer | Retain exact span preservation and conservative ambiguity rejection until native spans qualify; native serializer roundtrip tested here, not used to rewrite arbitrary formatting. New identities and canonical creation use native validation and serialization. Test CRLF/BOM, untouched sections and malformed envelopes. |
+| `pou_lifecycle.py` | Creation, duplicate/rename/delete, local empty graphical shapes and namespace checks | POU service, native store, `createPouObject` and name-collision actions | Native creation factory and declaration validation; retain workspace and transactional publication. Test no-clobber, name collision and all legal combinations. Public serial LD and acyclic FBD authoring via graph_spec. |
+| `pou_namespace.py` | Library archive interpretation and namespace collision checks | `parseStlibArchive`, `selectBuildLibraryArchives`, `stlibToSystemLibrary`, `elementNameCollision`, `newGlobalNameCollision` | Later replace archive/engineering rules; retain trusted library pool snapshot and fail-closed checks. Test active/missing libraries, namespace and concurrent changes. |
+| `pou_refactor.py` | Conservative exact-span reference change plans | `findAllReferencesToVariable`, datatype and GVL reference helpers, `searchProject` | Retain absence/proof gate and byte patches; later replace semantic discovery. Upstream reference helpers not proven complete for all languages/graphs. Test incomplete analysis refusal and safe rename/delete. |
+| `graphical.py` | Local POU/JSON extraction and graph normalization | Native POU parser, `flow-schemas.ts`, `buildRungFromSpec`, LD/FBD node builders, `restampFlowBlockVariants`, layout | Native body shape recognition, shared lossless source envelope and local domain projection. Test graphical shape, connected rung and pin signatures; Private connected LD and FBD factory/compile probes; Public graph-spec authoring now has timer-network compile evidence. |
+| `variables.py` | POU declarations and resource globals | `parseVariableDeclarations`, `classifyType`, declaration generator, `applyVariablesToText` | **Replaced source grammar**; resource globals mapping remains. Exact local envelope isolates declarations from opaque body. Test grouped names, multiline, comments, locations, invalid declarations and all languages. |
+| `datatypes.py` | .dt discovery and STRUCT/ENUM/ARRAY parser | `parseDataTypeFromText`, `serializeDataTypeToText` | **Replaced grammar**; retain containment/discovery and result mapping. Native type aliases unsupported. Test roundtrip, name mismatch, fields/arrays and malformed data. |
+| `lexical.py` | Comment/string-aware token spans | `tokenizeStTriviaLine`, `blankTrivia` in variable-declarations | Shared conservative offset scanner recognizes nested comments and IEC escapes; semantic discovery remains separate. Test nested comments, IEC escapes and Unicode offsets before migration; hybrid bodies not ST. |
+| `references.py` | Symbol resolution, read/write/call heuristics and dependency links | variable/data-type/GVL reference helpers, `searchProject`, STruC++ | Later replace native-supported discovery; retain explicit completeness and MCP relation mapping. Do not equate search hits with semantic proof. Test ambiguity and all languages. |
+| `symbols.py` | Engineering symbol inventory, type/library vocabulary | store project model, `IEC_BASE_TYPES`, `stlibToSystemLibrary`, `resolveFunctionBlockPins` | Native built-in vocabulary and bundled signatures; exact optional-archive resolution from the configured pool. Project-level semantic resolution remains partial. Test resource/GVL/library namespaces and missing libraries. |
+| `languages.py` | Local matrix and LD/FBD vocabulary | `pou-file-extensions.ts`, native node builders, flow schemas | Later derive engineering vocabulary; retain MCP-specific supported/blocked capabilities. Test matrix and supported mutations; SFC remains unsupported. |
+| `execution.py` | Task and Program Instance normalization | Project service, loaded store configuration | Later native load; retain MCP projection. Test missing and malformed configuration. |
+| `io.py` | Device board and local pin configuration | CLI `inspect image`, hardware module, `buildIoDiagnostics`, project model | Later use official inspection for supported operations; current API has distinct stored mapping semantics. Test active board and pin values. |
+| `lifecycle.py` | CLI create, metadata update, clone/export/import | CLI create, native project service; MCP ZIP is not native | Retain workspace/package/security/transaction rules; later native metadata and engineering validations (including time intervals). Test no-clobber, archive traversal, rollback, native create. |
+| `workspace.py` | Authorized roots, path rules, destination policy | No equivalent MCP authorization | Retain, separate from IEC name validation. Test aliases and default denial. |
+| `pou_transaction.py` | Stage, exact revision, rollback, recovery record | No equivalent MCP transaction | Retain. Test partial publication, race and rollback/recovery. |
+| `recovery.py` | Persistent guard and recovery metadata | No equivalent MCP transaction | Retain. Test interrupted recovery and operation blocking. |
+
+Full store integration, full semantic reference resolution, arbitrary graphical
+authoring and runtime/debug are not qualified
+by this PR. Limited graph-spec authoring is exposed; no online capability is advertised. The
+upstream serializers may normalize arbitrary formatting; canonical fixture
+roundtrip success does not establish general exact-byte preservation.
+
+The one-shot TypeScript loading path retains process isolation. A thread-safe
+128-entry LRU caches small successful pure results by exact request and trusted
+installation; requests and results must each fit 64 KiB. Installation identity
+is checked even on a hit, and each response is decoded independently. Errors
+are never cached. Cold starts and large operations still pay startup cost;
+performance and a persistent or prebuilt bridge are not yet qualified.
+
+Opt-in library references can resolve native callable signatures from a unique
+name/version match in the administrator-configured archive pool. Missing,
+ambiguous, invalid and unconfigured archives remain explicit partial results.
+The archive is read as data, hash-checked against the inspected pool, and
+passed as text to the pinned native parser; no project-supplied path is used.
+This does not prove complete semantic resolution of library calls or types.
+
+The connected FBD probe also loads the exact CLI-created project snapshot
+through the upstream project parser and in-memory store, verifying POU identity,
+tasks and instances without parser warnings. This is development evidence, not
+a replacement for the public shallow inspection and mutation safeguards.
+
+## Domain graph authoring
+
+The existing create_pou and update_pou tools accept an optional graph_spec.
+This is a whole-body replacement, not a node-level patch. The revision,
+workspace and atomic-publication guards remain unchanged.
+
+LD accepts rungs, each with optional comment and elements. A contact or coil
+has kind, variable and optional variant. Contacts/coils bind declared BOOL
+variables. Each serial rung ends in one coil. A block element has kind
+"block", block_type, instance_name and optional pins (pin/variable pairs).
+Native concrete IEC standard FB signatures and native rung construction
+are used. Empty rungs clears the body.
+
+FBD accepts nodes, edges and optional comment. A variable node has id, kind
+("input-variable" or "output-variable") and variable. A block node has id,
+kind "block", block_type and instance_name. An edge has source, source_port,
+target and target_port. Ports are native handle identifiers (for example
+output-variable, input-variable, or TON IN/PT/Q/ET). Empty nodes and edges
+clears the body. Networks must be acyclic with compatible connected inputs
+and a single driver per input. The native node factories and flow schemas
+construct the persisted body.
+
+Both subsets require declared variables and concrete standard FB instances.
+Parallel LD branches, generic or project-defined blocks, in-out pins and
+arbitrary raw graphical JSON remain outside this authoring subset. Existing
+graphs are still inspectable. Compile explicitly for compiler validation.
+The public LD and FBD timer networks have compiled on the development host.
+
+
+## Native model inspection
+
+D4 offers opt-in native model inspection through the existing 27 tools.
+Use native_model=true with get_project_overview or validate_project, and
+native_evidence=true with find_references. The bridge passes a bounded
+read-only snapshot of current-format files to parseRawProjectFiles and the
+native createOpenPLCStore. Legacy embedded files, duplicate POU identities,
+symlinks, and changed snapshots fail closed. Native parser warnings and
+silent changes to persisted POU bodies are not accepted as a valid model.
+The default shallow contracts remain unchanged.
+
+Native reference evidence includes literal Editor project search candidates,
+the Editor's data-type and GVL impact functions, and, for self-contained
+ST sources without external globals, GVLs or optional libraries, STruC++
+analyze and collectReferences. The latter runs analysis only, without
+code generation or PLC execution. It reports AST references and native
+resolved types, with locations mapped to the original source files.
+Analysis errors suppress AST reference evidence; mixed-language or unsupported
+project models report an explicit unsupported status. The native evidence is
+whole-project and separate from the existing conservative directional
+reference index. Neither search matches nor a successful native analysis
+alone prove a unique binding of every same-named variable. No reference
+rewrite or deletion is authorized by this optional evidence.
+
+The snapshot is limited to 3 MiB of recognized files and the bridge's 8 MiB
+request bound. This is not an atomic multi-process filesystem snapshot.
+Native search and analysis evidence are capped at 250 returned entries per
+collection. Full mixed-language semantic resolution and online operations
+are not claimed.
+
+### Simulator and debugger development evidence
+
+At the pinned Editor revision, the upstream CLI simulate and debug-policy
+unit suites and simulator-debug-session and wasm-simulator-debug suites
+passed locally (4 suites, 41 tests). This qualifies the tested upstream
+components, not an installed MCP online interface or physical PLC runtime.
+The existing compile-only baseline and 27-tool scope remain unchanged.
+
+A local, isolated CLI-created ST project was also built and executed with
+the actual simulator. The native toolchain compiled 25 files, linked and
+loaded simulator.wasm, started execution, and returned success on SIGINT.
+Reproduce this opt-in start/stop check with the pinned installed CLI on
+PATH and OPENPLC_MCP_QUALIFY_SIMULATOR=1 uv run pytest
+tests/test_native_simulation.py. The test uses a disposable project and
+user-data directory; it does not upload, attach to, or control a PLC.

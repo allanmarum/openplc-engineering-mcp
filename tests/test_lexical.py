@@ -77,3 +77,20 @@ def test_call_boundary_does_not_join_qualified_name() -> None:
     assert "foo" in texts
     assert "bar" in texts
     assert "foo().bar" not in texts
+
+
+def test_nested_comments_and_iec_string_escapes_preserve_offsets() -> None:
+    text = "a := 1; (* nested (* ignored *) hidden *)\r\nb := 'a$'END_VAR'; c := \"END_PROGRAM\"; d := 2;"
+    masked = blank_trivia(text)
+    assert len(masked) == len(text)
+    assert masked.count("\r\n") == 1
+    assert [t.text for t in tokenize_identifiers(text)] == ["a", "b", "c", "d"]
+
+
+def test_strict_trivia_rejects_incomplete_iec() -> None:
+    import pytest
+
+    for source in ("(* unfinished", "'unfinished", '"unfinished$'):
+        with pytest.raises(ValueError, match="unterminated"):
+            blank_trivia(source, strict=True)
+        assert not blank_trivia(source).strip()

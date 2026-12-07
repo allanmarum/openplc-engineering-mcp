@@ -313,3 +313,21 @@ def test_read_bom_prefixed_pou_without_documentation(tmp_path: Path) -> None:
     assert result["content"] == content
     assert result["body_text"] == "x := 1;"
     assert result["analysis_completeness"] == "complete"
+
+
+def test_read_body_does_not_truncate_at_quoted_or_commented_keyword(tmp_path: Path) -> None:
+    project = _write_project(tmp_path)
+    body = "(* END_PROGRAM *)\nx := 'END_VAR';\ny := 2;"
+    source = "PROGRAM MAIN\nVAR\n x : STRING;\nEND_VAR\n" + body + "\nEND_PROGRAM\n"
+    (project / "pous/programs/MAIN.st").write_text(source, encoding="utf-8")
+    result = read_pou(str(project), "MAIN")
+    assert result["body_text"] == body
+    assert result["content"] == source
+
+
+def test_invalid_graph_shape_is_not_reported_as_empty_native_diagram(tmp_path: Path) -> None:
+    project = _write_project(tmp_path)
+    (project / "pous/programs/MAIN.ld").write_text("PROGRAM MAIN\n{}\nEND_PROGRAM\n")
+    result = read_pou(str(project), "MAIN")
+    assert result["analysis_completeness"] == "unsupported"
+    assert result["graph"] is None

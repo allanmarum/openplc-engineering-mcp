@@ -34,75 +34,58 @@ class QualifiedToken:
         return ".".join(self.parts)
 
 
-def blank_trivia(content: str) -> str:
-    """Return content with comments and string literals replaced by spaces.
+def blank_trivia(content: str, *, strict: bool = False) -> str:
+    """Mask IEC comments and strings while retaining Python character offsets.
 
-    Newlines inside multi-line comments are preserved so line numbers stay
-    aligned. Nested block comments are not supported (IEC has none).
+    Follow the pinned native lexical rules (nested comments, both quote styles,
+    doubled quotes and dollar escapes). Mutation proofs additionally refuse
+    unterminated trivia; inspection masks an unfinished comment or string.
     """
-    out = list(content)
-    i = 0
-    n = len(content)
-    in_string = False
-    in_line_comment = False
-    in_block_comment = False
-
-    while i < n:
-        if in_line_comment:
-            if content[i] == "\n":
-                in_line_comment = False
+    text = content
+    result = list(text)
+    cursor = 0
+    while cursor < len(text):
+        start = cursor
+        if text.startswith("(*", cursor):
+            cursor += 2
+            depth = 1
+            while cursor < len(text) and depth:
+                if text.startswith("(*", cursor):
+                    depth += 1
+                    cursor += 2
+                elif text.startswith("*)", cursor):
+                    depth -= 1
+                    cursor += 2
+                else:
+                    cursor += 1
+            if depth and strict:
+                raise ValueError("unterminated IEC comment")
+        elif text.startswith("//", cursor):
+            end = text.find("\n", cursor)
+            cursor = len(text) if end < 0 else end
+        elif text[cursor] in ("'", '"'):
+            quote = text[cursor]
+            cursor += 1
+            while cursor < len(text):
+                if text[cursor] == "$" or text.startswith(quote * 2, cursor):
+                    cursor += 2
+                elif text[cursor] == quote:
+                    cursor += 1
+                    break
+                else:
+                    cursor += 1
             else:
-                out[i] = " "
-            i += 1
+                if strict:
+                    raise ValueError("unterminated IEC string")
+            if cursor > len(text) and strict:
+                raise ValueError("unterminated IEC string escape")
+        else:
+            cursor += 1
             continue
-        if in_block_comment:
-            if content.startswith("*)", i):
-                out[i] = " "
-                out[i + 1] = " "
-                i += 2
-                in_block_comment = False
-                continue
-            if content[i] != "\n":
-                out[i] = " "
-            i += 1
-            continue
-        if in_string:
-            if content[i] == "'":
-                # IEC escapes a quote by doubling it.
-                if i + 1 < n and content[i + 1] == "'":
-                    out[i] = " "
-                    out[i + 1] = " "
-                    i += 2
-                    continue
-                out[i] = " "
-                in_string = False
-                i += 1
-                continue
-            if content[i] != "\n":
-                out[i] = " "
-            i += 1
-            continue
-
-        if content.startswith("(*", i):
-            out[i] = " "
-            out[i + 1] = " "
-            i += 2
-            in_block_comment = True
-            continue
-        if content.startswith("//", i):
-            out[i] = " "
-            out[i + 1] = " "
-            i += 2
-            in_line_comment = True
-            continue
-        if content[i] == "'":
-            out[i] = " "
-            in_string = True
-            i += 1
-            continue
-        i += 1
-
-    return "".join(out)
+        for index in range(start, min(cursor, len(text))):
+            if text[index] not in "\r\n":
+                result[index] = " "
+    return "".join(result)
 
 
 def _line_starts(content: str) -> list[int]:

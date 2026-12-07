@@ -7,6 +7,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from openplc_engineering_mcp.openplc.datatypes import list_datatypes
 from openplc_engineering_mcp.openplc.execution import get_execution_configuration
 from openplc_engineering_mcp.openplc.io import get_io_configuration
+from openplc_engineering_mcp.openplc.native_catalog import builtin_catalog, installed_library_details
 from openplc_engineering_mcp.openplc.project import load_project_document
 from openplc_engineering_mcp.openplc.variables import (
     VariableInfo,
@@ -45,132 +46,6 @@ class ListSymbolsResult(TypedDict):
     completeness: Literal["complete", "partial"]
     limitations: list[str]
 
-
-# Canonical elementary type names for the pinned strucpp 0.8.1 registry
-# (strucpp/libs/iec-types.json via frontend/utils/iec-types-registry.ts).
-_ELEMENTARY_TYPES: tuple[str, ...] = (
-    "BOOL",
-    "SINT",
-    "INT",
-    "DINT",
-    "LINT",
-    "USINT",
-    "UINT",
-    "UDINT",
-    "ULINT",
-    "BYTE",
-    "WORD",
-    "DWORD",
-    "LWORD",
-    "REAL",
-    "LREAL",
-    "TIME",
-    "DATE",
-    "TOD",
-    "DT",
-    "STRING",
-    "WSTRING",
-    "CHAR",
-    "WCHAR",
-)
-
-# Authoritative editor keyword lists (names only; signatures come from .stlib).
-_BUILTIN_FUNCTIONS: tuple[str, ...] = (
-    "ABS",
-    "SQRT",
-    "EXP",
-    "EXPT",
-    "LN",
-    "LOG",
-    "SIN",
-    "COS",
-    "TAN",
-    "ASIN",
-    "ACOS",
-    "ATAN",
-    "CEIL",
-    "FLOOR",
-    "ROUND",
-    "TRUNC",
-    "FRAC",
-    "MAX",
-    "MIN",
-    "LIMIT",
-    "MUX",
-    "SEL",
-    "BOOL_TO_BYTE",
-    "BOOL_TO_WORD",
-    "BOOL_TO_DWORD",
-    "BOOL_TO_LWORD",
-    "BYTE_TO_BOOL",
-    "BYTE_TO_WORD",
-    "BYTE_TO_DWORD",
-    "BYTE_TO_LWORD",
-    "WORD_TO_BOOL",
-    "WORD_TO_BYTE",
-    "WORD_TO_DWORD",
-    "WORD_TO_LWORD",
-    "DWORD_TO_BOOL",
-    "DWORD_TO_BYTE",
-    "DWORD_TO_WORD",
-    "DWORD_TO_LWORD",
-    "LWORD_TO_BOOL",
-    "LWORD_TO_BYTE",
-    "LWORD_TO_WORD",
-    "LWORD_TO_DWORD",
-    "INT_TO_REAL",
-    "REAL_TO_INT",
-    "DINT_TO_REAL",
-    "REAL_TO_DINT",
-    "STRING_TO_INT",
-    "INT_TO_STRING",
-    "REAL_TO_STRING",
-    "STRING_TO_REAL",
-    "TIME_TO_DINT",
-    "DINT_TO_TIME",
-    "DATE_TO_DINT",
-    "DINT_TO_DATE",
-    "CONCAT",
-    "DELETE",
-    "FIND",
-    "INSERT",
-    "LEFT",
-    "LEN",
-    "MID",
-    "REPLACE",
-    "RIGHT",
-    "UPPER_CASE",
-    "LOWER_CASE",
-    "TRIM",
-    "SHL",
-    "SHR",
-    "ROL",
-    "ROR",
-    "ADR",
-    "SIZEOF",
-    "REF",
-    "DREF",
-    "MOVE",
-    "FILL",
-    "NOW",
-    "RTC",
-    "SEMA",
-    "__NEW",
-    "__DELETE",
-)
-
-_BUILTIN_FUNCTION_BLOCKS: tuple[str, ...] = (
-    "TON",
-    "TOF",
-    "TP",
-    "CTU",
-    "CTD",
-    "CTUD",
-    "R_TRIG",
-    "F_TRIG",
-    "RS",
-    "SR",
-)
 
 _KIND_SET: frozenset[str] = frozenset(
     {
@@ -296,15 +171,16 @@ def _library_symbols(project: dict[str, object]) -> list[SymbolInfo]:
         version = entry.get("version")
         if not isinstance(name, str) or not name.strip():
             raise ToolError(f"library reference at index {index} is missing a name")
+        version = version if isinstance(version, str) and version else None
         symbols.append(
             {
                 "kind": "library",
                 "name": name.strip(),
                 "qualified_name": name.strip(),
                 "detail": {
-                    "version": version if isinstance(version, str) and version else None,
+                    "version": version,
                     "scope": "opt_in",
-                    "signatures": "not_available_without_editor_library_pool",
+                    **installed_library_details(name.strip(), version),
                 },
             }
         )
@@ -431,9 +307,8 @@ def list_symbols(
     built-in function/FB names, opt-in library references, Tasks, Program
     Instances, active I/O aliases, communication objects, and POUs.
 
-    Library signatures from the Editor library pool and bundled .stlib archives
-    are not installed into this MCP process and are reported as unavailable
-    rather than fabricated.
+    Bundled signatures come directly from native archives. Optional library
+    references remain partial until their installed archive can be resolved.
     """
     if kinds is not None:
         if not isinstance(kinds, list):
@@ -449,16 +324,18 @@ def list_symbols(
     del root
 
     limitations: list[str] = [
-        "Built-in function and function-block names are listed from the pinned editor "
-        "keyword tables; full parameter signatures require the Editor library pool / .stlib archives.",
-        "Opt-in library references expose name/version only; library member signatures are "
-        "not available without the native library manager.",
+        "Built-in names and available signatures come from the pinned native registry and bundled archives; "
+        "editor keyword-only entries may have no signature.",
+        "Opt-in library signatures require a uniquely matched archive in the configured native pool; "
+        "missing, ambiguous or invalid archives are reported explicitly.",
         "Dynamic Python/C++ references are not resolved.",
     ]
 
     symbols: list[SymbolInfo] = []
+    builtin_kinds = {"elementary_type", "builtin_function", "builtin_function_block"}
+    catalog = builtin_catalog() if selected & builtin_kinds else None
 
-    if "elementary_type" in selected:
+    if "elementary_type" in selected and catalog is not None:
         symbols.extend(
             {
                 "kind": "elementary_type",
@@ -466,29 +343,29 @@ def list_symbols(
                 "qualified_name": name,
                 "detail": {"source": "strucpp iec-types registry (pinned)"},
             }
-            for name in _ELEMENTARY_TYPES
+            for name in catalog["elementary_types"]
         )
 
-    if "builtin_function" in selected:
+    if "builtin_function" in selected and catalog is not None:
         symbols.extend(
             {
                 "kind": "builtin_function",
                 "name": name,
                 "qualified_name": name,
-                "detail": {"source": "editor keywords.builtinFunctions"},
+                "detail": {"source": "native Editor / bundled .stlib", "signatures": signatures},
             }
-            for name in _BUILTIN_FUNCTIONS
+            for name, signatures in catalog["functions"].items()
         )
 
-    if "builtin_function_block" in selected:
+    if "builtin_function_block" in selected and catalog is not None:
         symbols.extend(
             {
                 "kind": "builtin_function_block",
                 "name": name,
                 "qualified_name": name,
-                "detail": {"source": "editor keywords standard function blocks"},
+                "detail": {"source": "native Editor / bundled .stlib", "signatures": signatures},
             }
-            for name in _BUILTIN_FUNCTION_BLOCKS
+            for name, signatures in catalog["function_blocks"].items()
         )
 
     if "data_type" in selected:

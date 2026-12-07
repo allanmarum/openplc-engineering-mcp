@@ -1,6 +1,6 @@
 # MCP tools
 
-The [development contract](development-contract.md) records the current D3 draft tool surface. [Release contract revision 1](release-contract.md) remains the frozen thirteen-tool research interface. This document is the source for detailed inputs, outputs, errors, and operation semantics.
+The [development contract](development-contract.md) records the current D4 draft tool surface. [Release contract revision 1](release-contract.md) remains the frozen thirteen-tool research interface. This document is the source for detailed inputs, outputs, errors, and operation semantics.
 
 The current server registers the twenty-seven domain-oriented tools listed in the [development contract](development-contract.md). All tools use `open_world_hint: false`. Inspection and diagnostics tools are read-only. Local-write tools are `compile_project`, `create_pou`, `update_pou`, `duplicate_pou`, `rename_pou`, `delete_pou`, `create_project`, `update_project_metadata`, `clone_project`, `export_project`, and `import_project`. Compilation may write local build artifacts through the OpenPLC CLI; lifecycle sources and destinations are constrained by `OPENPLC_MCP_WORKSPACE_ROOTS`.
 
@@ -40,7 +40,7 @@ All project-inspection tools target the **current OpenPLC Editor project format 
 
 ## `get_project_overview`
 
-Input: `project_path: str` (required).
+Input: `project_path: str` (required), `native_model: bool = false` (optional).
 
 Returns a concise engineering navigation map:
 
@@ -64,6 +64,8 @@ All fields are present. POUs are grouped names from `list_pous`, including its g
 The operation composes existing domain readers and propagates their `ToolError` failures; malformed inspected data fails the call rather than yielding a partial overview. It returns no POU source, variable declarations, data-type definitions, complete mappings, diagnostics, or arbitrary file content. Readers may parse detailed data internally to produce these summaries. Reads are sequential, not an atomic project snapshot.
 
 The agent can use POU names with `read_pou` and `list_variables`, then request `list_datatypes`, `list_global_variables`, `get_execution_configuration`, or `get_io_configuration` for relevant details. Subsequent `update_pou` and `compile_project` calls remain explicit agent decisions. The overview performs no writes or compilation and keeps no active project or cache.
+
+With `native_model=true`, the overview uses the pinned Editor parser and in-memory store instead of the shallow reader composition. It rejects incomplete models and changed or oversized snapshots, includes recognized HMI artifacts, and does not write or compile the project. See [native model inspection](native-first.md#native-model-inspection).
 
 ## `get_project_structure`
 
@@ -284,17 +286,17 @@ Python and C++ bodies are returned as text; dynamic host-language references are
 
 ## `create_pou`
 
-D3 draft; not yet fully qualified. Required: `project_path`, `pou_name`, `pou_type` (program/function/function-block), `language`, `expected_absent: true`. Optional: `declarations_text` (complete IEC declaration blocks), `body_text`, `return_type` (required for Functions), and `documentation`.
+D4 draft; not yet fully qualified. Required: `project_path`, `pou_name`, `pou_type` (program/function/function-block), `language`, `expected_absent: true`. Optional: `declarations_text` (complete IEC declaration blocks), `body_text`, `return_type` (required for Functions),  `documentation`, and `graph_spec` for LD/FBD.
 
-ST and IL support all three kinds; Python and C++ support Function Blocks only. In this draft LD/FBD creation accepts only the native empty body; arbitrary raw graph JSON is rejected. Nonempty domain-graph construction, native library signature/collision resolution, and complete lifecycle remain blocked. Use `read_pou` and `list_pous` for read-back. The result is `{"name":"Demo","content_hash":"sha256:..."}`.
+ST and IL support all three kinds; Python and C++ support Function Blocks only. LD/FBD accept empty native bodies or a domain graph_spec; arbitrary raw graph JSON is rejected. Complete graphical authoring and lifecycle remain partial. See [graph-spec format](native-first.md#domain-graph-authoring). Use `read_pou` and `list_pous` for read-back. The result is `{"name":"Demo","content_hash":"sha256:..."}`.
 
 The project must be inside `OPENPLC_MCP_WORKSPACE_ROOTS`. The server operator must configure `OPENPLC_MCP_LIBRARY_ROOTS` (absolute directories separated by the OS path separator) to the complete installed Editor library pool, including bundled archives and the user library directory. Name creation fails closed when the pool is missing, malformed, or missing an active library. Names collide case-insensitively across recognized artifacts, HMI, communication devices and EtherCAT slaves, derived types and `.stlib` symbols. The configured pool is rechecked before publishing. The operation rejects symlinks in the scanned engineering tree, stages and flushes the source, rechecks the inspected bytes, and publishes with a no-clobber hard link. No task assignment or compilation is implicit. This is not a cross-process transaction or full native namespace proof.
 
 ## `update_pou`
 
-Required: `project_path`, `pou_name`, `expected_content_hash` from `read_pou`. Specify either `content` (complete ST source, existing contract) or at least one of `declarations_text`, `body_text`, `documentation`, `return_type` (Function only). Omitted fields are unchanged; empty documentation or declarations clear that field. Identity/category/language/path are immutable.
+Required: `project_path`, `pou_name`, `expected_content_hash` from `read_pou`. Specify either `content` (complete ST source, existing contract) or at least one of `declarations_text`, `body_text`, `documentation`, `return_type` (Function only), or `graph_spec` (LD/FBD). Omitted fields are unchanged; empty documentation or declarations clear that field. Identity/category/language/path are immutable.
 
-Selected field edits support ST/IL/Python/C++; graphical documentation is editable, but graphical body/interface replacement requires the native graph adapter. Host-language source is not executed. The source envelope is checked separately from explicit compilation. Legacy full-source updates continue to accept ST only.
+Selected field edits support ST/IL/Python/C++; graphical documentation is editable, and graph_spec replaces the complete graphical body (optionally with new declarations_text). It is mutually exclusive with raw body_text and content. Graphical interface edits without a replacement graph are refused. Host-language source is not executed. The source envelope is checked separately from explicit compilation. Legacy full-source updates continue to accept ST only.
 
 All POU mutations require an authorized workspace root. Case-insensitive duplicate stems, stale hashes, symlink targets, invalid identities/envelopes and filesystem failures reject without replacement. Single-file publication is staged and atomically replaced; it is not synchronized with other processes or the Editor. See [POU update](openplc-projects.md#pou-update). Successful mutations invalidate cached diagnostics.
 
@@ -407,9 +409,9 @@ Supported `kinds`:
 | `communication_object` | Servers and remote devices (incl. OPC-UA node bindings when present) |
 | `pou` | Current-format POUs |
 
-Full `.stlib` library signatures are **not** installed into the MCP process; library entries report `signatures: not_available_without_editor_library_pool`. Built-in names are authoritative for the pinned editor keyword tables but do not include full parameter signatures.
+Built-in names use the pinned IEC registry and editor keyword table. Built-in callable entries include `detail.signatures` from native bundled `.stlib` archives and pin resolvers; keyword-only entries may have an empty signature list. Optional library references expose native callable signatures in `detail.pous` when a unique installed archive matches the declared name/version. Otherwise `detail.signatures` reports the explicit unconfigured, missing/ambiguous or unavailable status.
 
-Unknown `kinds` values are tool errors. Result `completeness` is `partial` because library member signatures and dynamic host-language symbols are out of scope.
+Unknown `kinds` values are tool errors. Result `completeness` is `partial` because optional library member signatures and dynamic host-language symbols remain partial.
 
 ## `find_references`
 
@@ -419,7 +421,8 @@ Input:
 - `symbol_name: str` — simple or dotted qualified name (for example `Plant.SharedFlag`);
 - `symbol_kind: str | None` — optional disambiguator when names collide;
 - `direction: str` — `incoming` (default), `outgoing`, or `both`;
-- `pou_name: str | None` — required for `outgoing`/`both`.
+- `pou_name: str | None` — required for `outgoing`/`both`;
+- `native_evidence: bool = false` — optionally add independent whole-project native evidence.
 
 Direction semantics:
 
@@ -440,6 +443,8 @@ Returns:
 Coordinates: `line` and `column` are **1-based against `read_pou().body_text`** (the extracted body region after declarations), not the full persisted file. Graphical sites use stable `node_id` / `rung_id` instead of line/column.
 
 Analysis is comment- and string-aware for textual bodies and walks native LD/FBD domain graphs for graphical bodies. IEC identifier matching is case-insensitive. ST/IL assignment analysis distinguishes reads, writes, calls, named parameter associations, and multiline statements conservatively. LD contacts are reads; coils and FBD output/in-out variable nodes are writes; FBD input-variable nodes are reads; connector/continuation labels are not treated as engineering symbols. Ambiguous project names require `symbol_kind` for a resolved target. Local shadowing, unrelated qualified member names, unqualified access to GVL members, and identifier occurrences without a matching engineering role remain unresolved. Graphical variable bindings apply the same scope and identity checks as textual bindings. Python/C++ dynamic references are `unsupported`/`unresolved`, never proven complete. Unreadable or malformed POUs are listed in `limitations` rather than omitted silently.
+
+When requested, `native_evidence` contains native Editor search candidates, data-type/GVL impact and STruC++ analysis for self-contained ST sources. Native AST locations are 1-based in persisted files (not body-relative). This evidence is independently scoped to the entire native snapshot and does not change conservative reference or mutation proof semantics. Analysis errors suppress AST references; unsupported configurations are explicit. See [native model inspection](native-first.md#native-model-inspection).
 
 ## `get_dependencies`
 
@@ -468,6 +473,7 @@ Returns symbol-name matches (`kind`, `name`, `qualified_name`, `detail`) plus co
 Input:
 
 - `project_path: str`
+- `native_model: bool = false`
 
 Returns a successful shallow validation result plus the metadata revision required by `update_project_metadata`: SHA-256 of exact `project.json` bytes for PLC projects; for libraries with a manifest, a length-framed SHA-256 of both metadata files.
 
@@ -483,7 +489,7 @@ Returns a successful shallow validation result plus the metadata revision requir
 
 Unrecoverable local precondition failures are MCP tool errors rather than `{ "valid": false }` results.
 
-The tool intentionally validates only the minimum metadata needed by the MCP. Current supported project types are `plc-project` and `plc-library`; historical project type aliases are unsupported. The tool does not perform compiler-level or runtime-level validation.
+By default the tool intentionally validates only the minimum metadata needed by the MCP. Native-model mode loads a bounded native snapshot; parser warnings yield `valid: false` and unsupported artifacts or unsafe filesystem states yield tool errors. The revision remains the metadata hash, not a whole-project hash. Current supported project types are `plc-project` and `plc-library`; historical project type aliases are unsupported. The tool does not perform compiler-level or runtime-level validation.
 
 ## `compile_project`
 
@@ -624,3 +630,12 @@ Before adding a new tool:
 6. test MCP contract behavior through the official MCP SDK client;
 7. test domain behavior in the corresponding domain test module;
 8. update this document when the public tool contract changes.
+
+### D4 native parser availability
+
+`list_variables` and `list_datatypes` delegate source parsing to the pinned
+OpenPLC implementation. Dependent symbol/reference/overview operations also
+require native parsing when they encounter declarations or custom types.
+See [native bridge configuration](native-first.md#installation).
+A native parser error is reported as a tool error; no alternate local grammar
+is tried. Result schemas and read-only behavior remain unchanged.

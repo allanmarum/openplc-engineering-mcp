@@ -589,3 +589,24 @@ END_PROGRAM""",
             "documentation": "output coil",
         },
     ]
+
+
+def test_list_variables_native_multiline_names(tmp_path: Path) -> None:
+    project = make_source_project(
+        tmp_path / "project",
+        "FUNCTION_BLOCK Motor\nVAR\n    a,\n    b : INT;\nEND_VAR\nEND_FUNCTION_BLOCK\n",
+    )
+    assert [(variable["name"], variable["type"]) for variable in list_variables(str(project), "Motor")] == [
+        ("a", "INT"), ("b", "INT"),
+    ]
+
+
+def test_native_variable_boundary_ignores_nested_comments_and_dollar_strings(tmp_path: Path) -> None:
+    source = (
+        "FUNCTION_BLOCK Motor\nVAR\n"
+        "    (* nested (* ignored *) END_VAR *)\n"
+        "    LabelText : STRING := 'a$'END_VAR';\n"
+        "    countValue : INT;\nEND_VAR\nEND_FUNCTION_BLOCK\n"
+    )
+    project = make_source_project(tmp_path / "project", source)
+    assert [v["name"] for v in list_variables(str(project), "Motor")] == ["LabelText", "countValue"]

@@ -166,9 +166,20 @@ def metadata_content_hash(project_raw: bytes, library_raw: bytes | None) -> str:
     return "sha256:" + digest.hexdigest()
 
 
-def validate_project(project_path: str) -> ProjectValidation:
-    """Check shallow project preconditions and return a metadata revision token."""
+def validate_project(project_path: str, native_model: bool = False) -> ProjectValidation:
+    """Check shallow preconditions or explicitly validate the native project model."""
     root, name, project_type, _, raw = load_project_snapshot(project_path)
+    if native_model:
+        from openplc_engineering_mcp.openplc.native_project import inspect_native_project
+
+        result = inspect_native_project(project_path)
+        warnings = result["warnings"]
+        if recovery_required(root):
+            warnings.append(f"Project recovery required: inspect {RECOVERY_RECORD}")
+        return {
+            "valid": not warnings, "name": result["name"], "type": result["type"],
+            "warnings": warnings, "content_hash": result["content_hash"],
+        }
     return {
         "valid": True,
         "name": name,

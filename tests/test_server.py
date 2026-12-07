@@ -338,7 +338,7 @@ async def test_list_datatype_errors_are_exposed_through_mcp(client: Client, tmp_
     result = await client.call_tool("list_datatypes", {"project_path": str(project)})
 
     assert result.is_error
-    assert "does not match filename identity" in tool_text(result)
+    assert "does not match the expected name" in tool_text(result)
 
 
 @pytest.mark.anyio
@@ -387,6 +387,7 @@ async def test_update_pou_schemas_match_the_public_contract(client: Client) -> N
         "body_text",
         "documentation",
         "return_type",
+        "graph_spec",
     }
     assert set(tool.input_schema["required"]) == {
         "project_path",
@@ -746,7 +747,7 @@ async def test_tool_errors_are_exposed_through_mcp(client: Client, tmp_path: Pat
 async def test_overview_schema_and_content(client: Client, tmp_path: Path) -> None:
     listed = await client.list_tools()
     tool = next(tool for tool in listed.tools if tool.name == "get_project_overview")
-    assert set(tool.input_schema["properties"]) == {"project_path"}
+    assert set(tool.input_schema["properties"]) == {"project_path", "native_model"}
     assert tool.input_schema["properties"]["project_path"]["type"] == "string"
     assert tool.input_schema["required"] == ["project_path"]
     assert tool.output_schema is not None

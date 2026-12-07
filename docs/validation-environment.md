@@ -121,3 +121,13 @@ A qualifying attempt requires `status: pass`, `qualified_host: true`, a clean MC
 The **Reproducible Environment** workflow performs the recipe twice without dependency caches and uploads separate evidence artifacts. Its automatic checks assert the supported host and clean worktree. Use the run's exact commit and both artifacts when citing environment qualification. Artifacts are retained for 90 days; preserve the reports with the final research release for long-term evidence.
 
 This environment check supplies installation and compiler-integration evidence. The remaining [release completion criteria](release-contract.md#completion-criteria) still require their own validation.
+
+## D4 headless parser bridge
+
+The full bootstrap prepares the same locked Node, npm, OpenPLC and STruC++
+installation used by the native bridge. Use `--bridge-only` for the
+parser-only environment; see [native-first installation](native-first.md).
+The bridge configuration is written to `native-bridge.env` and supplied to
+the verification process. CI provisions the bridge before running regression
+and installed-wheel tests; a bridge-only installation is not full compiler
+or runtime qualification.

@@ -149,7 +149,7 @@ def run(args: list[str], cwd: Path, env: dict, evidence: Path, timeout: int = 12
     return prefix.with_suffix(".stdout.txt").read_text().strip()
 
 
-def prepare(root: Path, allow_host: bool, no_sandbox: bool) -> None:
+def prepare(root: Path, allow_host: bool, no_sandbox: bool, *, bridge_only: bool = False) -> None:
     spec = json.loads(MANIFEST.read_text())
     host = platform.freedesktop_os_release()
     qualified_host = (
@@ -195,7 +195,7 @@ def prepare(root: Path, allow_host: bool, no_sandbox: bool) -> None:
         env[f"GIT_CONFIG_KEY_{count + offset}"] = "url.https://github.com/.insteadOf"
         env[f"GIT_CONFIG_VALUE_{count + offset}"] = prefix
     env["GIT_CONFIG_COUNT"] = str(count + 2)
-    for name in ("node", "uv"):
+    for name in (("node",) if bridge_only else ("node", "uv")):
         archive = root / Path(spec[name]["url"]).name
         download(spec[name], archive)
         with tarfile.open(archive) as bundle:
@@ -207,10 +207,11 @@ def prepare(root: Path, allow_host: bool, no_sandbox: bool) -> None:
         raise RuntimeError("Unexpected Node version")
     if run([str(node_bin / "npm"), "--version"], root, env, evidence) != spec["node"]["npm_version"]:
         raise RuntimeError("Unexpected npm version")
-    run([str(uv), "--version"], root, env, evidence)
-    run([str(uv), "python", "install", "--no-bin", spec["python"]], root, env, evidence)
-    python = run([str(uv), "python", "find", "--managed-python", spec["python"]], root, env, evidence)
-    run([str(uv), "sync", "--locked", "--project", str(REPO), "--python", python], root, env, evidence)
+    if not bridge_only:
+        run([str(uv), "--version"], root, env, evidence)
+        run([str(uv), "python", "install", "--no-bin", spec["python"]], root, env, evidence)
+        python = run([str(uv), "python", "find", "--managed-python", spec["python"]], root, env, evidence)
+        run([str(uv), "sync", "--locked", "--project", str(REPO), "--python", python], root, env, evidence)
 
     upstream = root / "openplc-editor"
     run(["git", "init", str(upstream)], root, env, evidence)
@@ -241,6 +242,16 @@ def prepare(root: Path, allow_host: bool, no_sandbox: bool) -> None:
     (upstream / "node_modules" / "strucpp").symlink_to(
         strucpp / "node_modules" / "strucpp", target_is_directory=True
     )
+    env["OPENPLC_MCP_NATIVE_ROOT"] = str(upstream)
+    env["OPENPLC_MCP_NODE"] = str(node_bin / "node")
+    # Use these same environment variables in the regular CI and installed-wheel jobs.
+    (root / "native-bridge.env").write_text(
+        "OPENPLC_MCP_NATIVE_ROOT=" + str(upstream) + "\n"
+        + "OPENPLC_MCP_NODE=" + str(node_bin / "node") + "\n"
+    )
+    if bridge_only:
+        print(f"PASS: native bridge installation in {root}", flush=True)
+        return
     electron = root / "electron.zip"
     download(spec["electron"], electron)
     dist = upstream / "node_modules" / "electron" / "dist"
@@ -298,7 +309,7 @@ def prepare(root: Path, allow_host: bool, no_sandbox: bool) -> None:
     run(
         [
             str(root / "mcp-venv" / "bin" / "python"),
-            "-m", "pytest", "-q", "tests/test_lifecycle_native.py",
+            "-m", "pytest", "-q", "tests/test_lifecycle_native.py", "tests/test_native_bridge.py",
             "--basetemp", str(root / "native-pytest-temp"),
             f"--junitxml={junit_path}",
         ],
@@ -340,10 +351,14 @@ if __name__ == "__main__":
         action="store_true",
         help="Explicit opt-in for isolated workers without Chromium user namespaces",
     )
+    parser.add_argument(
+        "--bridge-only", action="store_true", help="Install only pinned headless parser dependencies"
+    )
     options = parser.parse_args()
     try:
         prepare(
-            options.root.expanduser().resolve(), options.allow_unqualified_host, options.electron_no_sandbox
+            options.root.expanduser().resolve(), options.allow_unqualified_host, options.electron_no_sandbox,
+            bridge_only=options.bridge_only
         )
     except (OSError, ValueError, RuntimeError) as error:
         print(f"FAIL: {error}", file=sys.stderr)

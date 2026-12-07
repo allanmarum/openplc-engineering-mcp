@@ -1,5 +1,7 @@
 """MCP tool registration and stdio server entry point."""
 
+from typing import Any
+
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
@@ -75,9 +77,9 @@ _LOCAL_WRITE = ToolAnnotations(read_only_hint=False, open_world_hint=False)
 
 
 @mcp.tool(annotations=_READ_ONLY)
-def get_project_overview(project_path: str) -> ProjectOverview:
-    """Return a concise engineering-oriented project overview for navigation and further inspection."""
-    return inspect_project_overview(project_path)
+def get_project_overview(project_path: str, native_model: bool = False) -> ProjectOverview:
+    """Return engineering navigation; native_model=True loads a strict Editor-model snapshot."""
+    return inspect_project_overview(project_path, native_model=native_model)
 
 
 @mcp.tool(annotations=_READ_ONLY)
@@ -139,17 +141,19 @@ def create_pou(
     body_text: str | None = None,
     return_type: str | None = None,
     documentation: str = "",
+    graph_spec: dict[str, Any] | None = None,
 ) -> UpdatePouResult:
     """Create a native POU without overwriting an existing engineering identity.
 
     Requires expected_absent=true, an authorized workspace root, and a
     configured native library pool. Python
-    and C++ support Function Blocks only. LD/FBD currently accept an empty
-    native body; raw graphical JSON is rejected. Compile separately.
+    and C++ support Function Blocks only. LD/FBD accept empty bodies or a
+    graph_spec describing serial ladder rungs or acyclic FBD connections. Raw
+    graphical JSON is rejected. See get_supported_languages and docs/tools.md. Compile separately.
     """
     return create_pou_source(
         project_path, pou_name, pou_type, language, expected_absent,
-        declarations_text, body_text, return_type, documentation,
+        declarations_text, body_text, return_type, documentation, graph_spec,
     )
 
 
@@ -163,18 +167,19 @@ def update_pou(
     body_text: str | None = None,
     documentation: str | None = None,
     return_type: str | None = None,
+    graph_spec: dict[str, Any] | None = None,
 ) -> UpdatePouResult:
     """Edit a POU using its exact-byte revision and authorized workspace.
 
     Supply domain fields to edit only those fields, or content for complete
     ST replacement. Textual and hybrid bodies are project data and are not
-    executed. Graphical documentation can be edited; graphical body and
-    interface replacement require the native graph adapter. Compile separately.
+    executed. Graphical documentation can be edited; graph_spec replaces the whole supported
+    graphical body and may include new declarations_text. Compile separately.
     """
     return update_pou_source(
         project_path, pou_name, content, expected_content_hash,
         declarations_text=declarations_text, body_text=body_text,
-        documentation=documentation, return_type=return_type,
+        documentation=documentation, return_type=return_type, graph_spec=graph_spec,
     )
 
 
@@ -249,6 +254,7 @@ def find_references(
     symbol_kind: str | None = None,
     direction: str = "incoming",
     pou_name: str | None = None,
+    native_evidence: bool = False,
 ) -> FindReferencesResult:
     """Find incoming or outgoing references to a project symbol with resolution status.
 
@@ -257,6 +263,8 @@ def find_references(
     symbol. direction=both lists each site once across the project. line/column
     are 1-based against read_pou body_text. Uncertainty is scoped to the queried
     symbol; Python/C++ dynamic references are unsupported rather than proven.
+    native_evidence=True adds whole-project Editor search, structural impacts and
+    ST-only compiler analysis evidence without promoting candidates to proven bindings.
     """
     return inspect_find_references(
         project_path,
@@ -264,6 +272,7 @@ def find_references(
         symbol_kind=symbol_kind,
         direction=direction,
         pou_name=pou_name,
+        native_evidence=native_evidence,
     )
 
 
@@ -289,9 +298,9 @@ def search_symbols(
 
 
 @mcp.tool(annotations=_READ_ONLY)
-def validate_project(project_path: str) -> ProjectValidation:
-    """Confirm a directory meets the MCP's shallow OpenPLC project preconditions."""
-    return inspect_project(project_path)
+def validate_project(project_path: str, native_model: bool = False) -> ProjectValidation:
+    """Check shallow preconditions, or use native_model=True for strict Editor-model validation."""
+    return inspect_project(project_path, native_model=native_model)
 
 
 @mcp.tool(annotations=_LOCAL_WRITE)

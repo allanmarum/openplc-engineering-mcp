@@ -18,6 +18,11 @@ jobs:
           version: "0.13.6"
           python-version: "3.12.14"
           enable-cache: true
+      - name: Install pinned native bridge
+        run: |
+          python3 scripts/bootstrap-validation.py --root "$RUNNER_TEMP/native-bridge" --bridge-only
+          cat "$RUNNER_TEMP/native-bridge/native-bridge.env" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/native-bridge/node-v22.23.5-linux-x64/bin" >> "$GITHUB_PATH"
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run pyright
@@ -26,7 +31,7 @@ jobs:
 
   wheel-smoke:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -34,6 +39,10 @@ jobs:
           version: "0.13.6"
           python-version: "3.12.14"
           enable-cache: true
+      - name: Install pinned native bridge
+        run: |
+          python3 scripts/bootstrap-validation.py --root "$RUNNER_TEMP/native-bridge" --bridge-only
+          cat "$RUNNER_TEMP/native-bridge/native-bridge.env" >> "$GITHUB_ENV"
       - run: uv build
       - name: Install the built wheel into a clean environment
         run: |

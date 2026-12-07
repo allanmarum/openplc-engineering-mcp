@@ -7,7 +7,7 @@ Use this document for local setup, execution, and client configuration. For the 
 - Release support baseline: Ubuntu 24.04 LTS x86_64 and CPython 3.12.14; see the [release contract](release-contract.md#platform-support)
 - [uv](https://docs.astral.sh/uv/)
 - `openplc-cli` on `PATH` when using `compile_project`
-- Node.js/npm only when using MCP Inspector through `mcp dev`
+- Pinned Node.js and OpenPLC source installation for D4 native-backed inspection and POU creation; see [native bridge setup](native-first.md#installation). npm is also used by MCP Inspector.
 
 Use the exact OpenPLC source revision and CLI installation in the [validation environment](validation-environment.md). See [OpenPLC projects](openplc-projects.md#compatibility-baseline) for the compatible project representation.
 
@@ -37,7 +37,7 @@ The tested client configuration uses the official MCP Python SDK over local stdi
 
 - **command**: the absolute path to the installed `openplc-engineering-mcp` console script (from a checkout: `<checkout>/.venv/bin/openplc-engineering-mcp`);
 - **arguments**: none;
-- **environment**: inherit the client environment, with `openplc-cli` reachable on `PATH` for `compile_project`;
+- **environment**: inherit the client environment, with `OPENPLC_MCP_NATIVE_ROOT` and `OPENPLC_MCP_NODE` configured for D4 operations, and `openplc-cli` reachable on `PATH` for `compile_project`;
 - **working directory**: any directory; the server resolves every project through the absolute `project_path` argument and never depends on the client's working directory;
 - **credentials**: none; the server performs no network access or authentication.
 

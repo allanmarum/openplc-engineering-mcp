@@ -1,6 +1,8 @@
 """Concise engineering navigation composed from existing domain inspections."""
 
-from typing import TypedDict
+from typing import TypedDict, cast
+
+from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.datatypes import list_datatypes
 from openplc_engineering_mcp.openplc.execution import get_execution_configuration
@@ -37,8 +39,15 @@ class ProjectOverview(TypedDict):
     files: list[str]
 
 
-def get_project_overview(project_path: str) -> ProjectOverview:
+def get_project_overview(project_path: str, native_model: bool = False) -> ProjectOverview:
     """Return a navigation projection, preserving reader ordering and ToolError failures."""
+    if native_model:
+        from openplc_engineering_mcp.openplc.native_project import inspect_native_project
+
+        result = inspect_native_project(project_path)
+        if result["warnings"]:
+            raise ToolError("Native project model is incomplete: " + "; ".join(result["warnings"]))
+        return cast(ProjectOverview, result["summary"])
     structure = get_project_structure(project_path)
     pous = list_pous(project_path)
     datatypes = list_datatypes(project_path)
