@@ -200,12 +200,14 @@ def edit_source(
     source = split_source(content, pou_type, name, language)
     newline = "\r\n" if "\r\n" in source.header else "\n"
     doc = source.documentation
+    header = source.header
     if documentation is not None:
         # Keep a pre-existing BOM, including one in the documentation prefix.
-        bom = "\ufeff" if doc.startswith("\ufeff") else ""
+        bom = "\ufeff" if (doc or header).startswith("\ufeff") else ""
+        if bom and header.startswith("\ufeff"):
+            header = header[1:]
         doc = bom + _documentation_text(documentation, newline)
 
-    header = source.header
     if return_type is not None:
         validate_identity(pou_type, language, name, return_type)
         match = _HEADER.fullmatch(header)
@@ -219,7 +221,7 @@ def edit_source(
     if body is not None:
         _validate_body(body, pou_type, language)
         body_region = newline + body.strip("\r\n") + newline
-    elif variables and body_region and not body_region[0].isspace():
+    elif variables and (not body_region or not body_region[0].isspace()):
         body_region = newline + body_region
 
     result = doc + header + variables + body_region + source.terminal
