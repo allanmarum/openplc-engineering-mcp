@@ -149,3 +149,12 @@ def require_project_under_roots(project_root: Path, *, label: str) -> Path:
     except (OSError, RuntimeError) as exc:
         raise ToolError(f'Could not resolve {label}: {exc}') from exc
     return require_under_roots(resolved, roots, label=label)
+
+
+def authorize_pou_project(project_path: str) -> Path:
+    """Resolve and authorize a POU project before opening project metadata."""
+    root = resolve_existing_directory(project_path, label="POU project")
+    require_project_under_roots(root, label="POU project")
+    if (root / "project.json").is_symlink():
+        raise ToolError("project.json must not be a symbolic link for POU mutation")
+    return root

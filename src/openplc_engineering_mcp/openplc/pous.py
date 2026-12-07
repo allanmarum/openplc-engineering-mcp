@@ -13,8 +13,10 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.compiler import invalidate_diagnostics, project_operation_lock
 from openplc_engineering_mcp.openplc.graphical import DomainGraph, POUEnvelope, parse_pou_envelope
+from openplc_engineering_mcp.openplc.pou_source import edit_source
 from openplc_engineering_mcp.openplc.project import is_contained, list_source_files, load_project
 from openplc_engineering_mcp.openplc.recovery import require_recovered
+from openplc_engineering_mcp.openplc.workspace import authorize_pou_project
 
 PouType = Literal["program", "function-block", "function"]
 BodyKind = Literal["textual", "hybrid", "graphical"]
@@ -209,7 +211,7 @@ def _find_pou_matches(root: Path, pou_name: str) -> list[PouInfo]:
     matches: list[PouInfo] = []
     for pou_type, relative_dir in _POU_DIRECTORIES:
         for path in list_source_files(root, relative_dir, set(_POU_LANGUAGES)):
-            if path.stem != pou_name or not is_contained(root, path):
+            if path.stem.casefold() != pou_name.casefold() or not is_contained(root, path):
                 continue
             language = _POU_LANGUAGES[path.suffix.lower()]
             matches.append(
@@ -255,7 +257,7 @@ def _verify_update_target(root: Path, pou_name: str, target: Path) -> None:
         resolved = target.resolve(strict=True)
     except OSError:
         raise ToolError("POU target is not a regular project file") from None
-    if not resolved.is_relative_to(root) or not resolved.is_file():
+    if resolved != target or not resolved.is_relative_to(root) or not resolved.is_file():
         raise ToolError("POU target is not a regular project file")
 
 
@@ -290,6 +292,8 @@ def _write_pou_atomically(
         except OSError as exc:
             raise ToolError(f'Could not update POU "{pou_name}": {exc}') from exc
 
+        authorize_pou_project(str(root))
+        require_recovered(root)
         _verify_update_target(root, pou_name, lexical_target)
         try:
             latest_raw = lexical_target.read_bytes()
@@ -314,10 +318,15 @@ def _write_pou_atomically(
 def update_pou(
     project_path: str,
     pou_name: str,
-    content: str,
+    content: str | None,
     expected_content_hash: str,
+    *,
+    declarations_text: str | None = None,
+    body_text: str | None = None,
+    documentation: str | None = None,
+    return_type: str | None = None,
 ) -> UpdatePouResult:
-    """Replace the complete persisted content of an existing Structured Text POU.
+    """Replace an existing ST source or edit selected native POU fields.
 
     The POU name, type, language, and canonical path are immutable. The expected
     content hash must match the exact bytes returned by read_pou() so stale
@@ -330,12 +339,18 @@ def update_pou(
     """
     if not pou_name.strip():
         raise ToolError("pou_name must not be empty")
-    if not content.strip():
+    field_edit = any(value is not None for value in (declarations_text, body_text, documentation, return_type))
+    if content is not None and field_edit:
+        raise ToolError("Specify either complete ST content or domain fields, not both")
+    if content is None and not field_edit:
+        raise ToolError("Specify at least one POU field to update")
+    if content is not None and not content.strip():
         raise ToolError("Replacement POU content must not be empty")
     if not _CONTENT_HASH_RE.match(expected_content_hash):
         raise ToolError("Invalid expected content hash")
 
-    root, _, _ = load_project(project_path)
+    root = authorize_pou_project(project_path)
+    load_project(str(root))
 
     # Serialize with compilation so a concurrent compile_project call cannot
     # interleave with the read-check-replace sequence below.
@@ -347,8 +362,10 @@ def update_pou(
         if len(matches) > 1:
             raise ToolError(f'Ambiguous POU name: "{pou_name}"')
         target = matches[0]
+        if target["name"] != pou_name:
+            raise ToolError(f'POU not found: "{pou_name}"')
 
-        if target["language"] != "st":
+        if content is not None and target["language"] != "st":
             raise ToolError(
                 f'POU language "{target["language"]}" is not supported for update; '
                 "v1 supports Structured Text only"
@@ -367,7 +384,20 @@ def update_pou(
                 f'POU changed since it was read: "{pou_name}"; call read_pou() again before updating'
             )
 
-        _validate_st_envelope(content, target["type"], target["name"])
+        if content is None:
+            if target["language"] in ("ld", "fbd") and (body_text is not None or declarations_text is not None):
+                raise ToolError("Graphical body/interface edits require the native graph adapter")
+            try:
+                current_content = current_raw.decode("utf-8")
+            except UnicodeError as exc:
+                raise ToolError("Existing POU source is not valid UTF-8") from exc
+            content = edit_source(
+                current_content, target["type"], pou_name, target["language"],
+                declarations=declarations_text, body=body_text,
+                documentation=documentation, return_type=return_type,
+            )
+        else:
+            _validate_st_envelope(content, target["type"], target["name"])
 
         try:
             replacement_raw = content.encode("utf-8")
