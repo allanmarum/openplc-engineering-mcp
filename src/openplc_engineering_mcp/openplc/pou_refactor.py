@@ -80,9 +80,7 @@ def _strict_code(text: str, path: str) -> str:
             quote = text[cursor]
             cursor += 1
             while cursor < len(text):
-                if text[cursor] == "$":
-                    cursor += 2
-                elif text.startswith(quote * 2, cursor):
+                if text[cursor] == "$" or text.startswith(quote * 2, cursor):
                     cursor += 2
                 elif text[cursor] == quote:
                     cursor += 1
@@ -119,7 +117,8 @@ def _json_spans(text: str, label: str) -> list[tuple[JsonPath, bool, str, Span]]
     value = parse_json_object(text.encode("utf-8"), label)
     result: list[tuple[JsonPath, bool, str, Span]] = []
     try:
-        for (path, key, decoded), token in zip(_json_strings(value), _JSON_STRING.finditer(text), strict=True):
+        pairs = zip(_json_strings(value), _JSON_STRING.finditer(text), strict=True)
+        for (path, key, decoded), token in pairs:
             if json.loads(token.group(0)) != decoded:
                 raise _block(label, "JSON string coordinates could not be verified")
             result.append((path, key, decoded, token.span()))
@@ -166,7 +165,9 @@ def reidentify_source(target: PouInfo, content: str, new_name: str, *, copying: 
     body = envelope.body
     if language in ("ld", "fbd"):
         strings = _json_spans(body, path)
-        identities = [span for p, key, value, span in strings if p == ("name",) and not key and value == old_name]
+        identities = [
+            span for p, key, value, span in strings if p == ("name",) and not key and value == old_name
+        ]
         if len(identities) != 1:
             raise _block(path, "native diagram identity could not be verified")
         if _graph_has_native_code(strings) and not copying:
@@ -224,7 +225,10 @@ def _metadata_references(
         replacements.add(span)
     if replacements:
         execution = get_execution_configuration(str(root))
-        bindings = [item for item in execution["program_instances"] if item["program"].casefold() == old_name.casefold()]
+        bindings = [
+            item for item in execution["program_instances"]
+            if item["program"].casefold() == old_name.casefold()
+        ]
         if len(bindings) != len(replacements):
             raise _block("project.json", "execution assignment scan disagrees with native metadata")
     return _replace(text, replacements, json.dumps(new_name))
@@ -334,7 +338,7 @@ def reference_changes(
                 if _graph_has_native_code(strings):
                     raise _block(path, "diagram contains opaque host-language code")
                 if sites or any(_occurrences(value, old_name) for _, _, value, _ in strings):
-                    raise _block(path, "graphical target references require the native graph refactoring adapter")
+                    raise _block(path, "graphical references require the native graph refactoring adapter")
                 body = envelope.body
             else:
                 _strict_code(envelope.declarations, path)
@@ -350,7 +354,9 @@ def reference_changes(
                 if _occurrences(envelope.declarations + envelope.body, new_name):
                     raise _block(path, "new name could capture an existing caller reference")
                 declarations = _replace(envelope.declarations, declaration_spans, new_name)
-                replacement = envelope.documentation + envelope.header + declarations + body + envelope.terminal
+                replacement = (
+                    envelope.documentation + envelope.header + declarations + body + envelope.terminal
+                )
                 split_source(replacement, caller["type"], caller["name"], language)
         elif path == "project.json":
             replacement = _metadata_references(root, text, old_name, new_name, target)

@@ -191,14 +191,16 @@ def _selected_pou(
     root: Path, snapshot: dict[str, bytes], name: str, expected_content_hash: str,
 ) -> PouContent:
     matches = [
-        path for path in snapshot if path.startswith("pous/") and Path(path).stem.casefold() == name.casefold()
+        path for path in snapshot
+        if path.startswith("pous/") and Path(path).stem.casefold() == name.casefold()
     ]
     if len(matches) != 1:
         raise ToolError(f"POU identity is absent or ambiguous: {name}")
     target = read_pou(str(root), name)
     if target["path"] != matches[0]:
         raise ToolError(f"POU identity changed: {name}")
-    if target["content_hash"] != expected_content_hash or _hash(snapshot[matches[0]]) != expected_content_hash:
+    if (target["content_hash"] != expected_content_hash
+            or _hash(snapshot[matches[0]]) != expected_content_hash):
         raise ToolError(f"POU changed since it was read: {name}")
     if target["content"].encode("utf-8") != snapshot[matches[0]]:
         raise ToolError(f"POU read-back does not match inspected revision: {name}")

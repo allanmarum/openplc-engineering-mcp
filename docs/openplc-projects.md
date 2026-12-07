@@ -230,6 +230,10 @@ An empty POU name, an unknown POU name, or an unreadable selected source is rais
 
 `create_pou` publishes a new canonical source file only after checking workspace authorization, the absence precondition, known engineering names, symlinks, and the unchanged engineering snapshot. Textual and hybrid bodies are supported; LD/FBD creation currently emits the native empty body shape only. No raw graphical JSON is accepted. The operator configures the complete native library archive pool with `OPENPLC_MCP_LIBRARY_ROOTS`; names are checked against the archive manifests and native HMI/device paths. Nonempty native graph construction is still blocked.
 
+## POU identity lifecycle (D3 draft)
+
+`duplicate_pou`, `rename_pou`, and `delete_pou` use a shared staged transaction and a persistent version-2 recovery record. Static proven textual calls, simple FB declaration types, and Program Instance bindings can be rewritten; unclassified or opaque references prevent mutation. The exact-byte revisions of all changed inputs are required. The transaction verifies its full inspected project and configured library snapshots, preserves unrelated bytes, and never overwrites a new identity. See [POU identity lifecycle](tools.md#pou-identity-lifecycle-d3-draft) for constraints and operator recovery.
+
 ## POU update
 
 `update_pou()` in `openplc/pous.py` replaces complete Structured Text source or independently edits native source fields in the D3 draft. The current OpenPLC Editor persists each Program, Function Block, or Function as an individual language-specific file under `pous/`, and saving a POU writes that single file; `project.json` persists `pous: []` and does not duplicate POU source. Replacing the single authoritative file is therefore sufficient when the POU identity is unchanged.

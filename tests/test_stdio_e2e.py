@@ -124,6 +124,36 @@ async def test_stdio_project_round_trip(tmp_path: Path) -> None:
                 assert reread_new.structured_content is not None
                 assert reread_new.structured_content["body_text"] == "flag := FALSE;"
 
+                assert edited.structured_content is not None
+                duplicated = await session.call_tool(
+                    "duplicate_pou", {
+                        "project_path": str(tmp_path), "pou_name": "NewBlock", "new_name": "CopiedBlock",
+                        "expected_content_hash": edited.structured_content["content_hash"],
+                        "expected_absent": True,
+                    },
+                )
+                assert not duplicated.is_error, duplicated.content
+                assert duplicated.structured_content is not None
+                renamed = await session.call_tool(
+                    "rename_pou", {
+                        "project_path": str(tmp_path), "pou_name": "CopiedBlock", "new_name": "RenamedBlock",
+                        "expected_content_hash": duplicated.structured_content["content_hash"],
+                        "expected_absent": True,
+                    },
+                )
+                assert not renamed.is_error, renamed.content
+                assert renamed.structured_content is not None
+                deleted = await session.call_tool(
+                    "delete_pou", {
+                        "project_path": str(tmp_path), "pou_name": "RenamedBlock",
+                        "expected_content_hash": renamed.structured_content["content_hash"],
+                    },
+                )
+                assert not deleted.is_error, deleted.content
+                assert deleted.structured_content is not None
+                assert deleted.structured_content["content_hash"] is None
+
+
     # Reaching here also requires both SDK contexts to finish their shutdown paths.
     assert pou.read_bytes() == replacement.encode("utf-8")
 
