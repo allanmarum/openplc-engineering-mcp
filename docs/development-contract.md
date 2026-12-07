@@ -9,7 +9,7 @@ This is the **development** contract for the expanded OpenPLC Engineering MCP se
 | Item | Revision 1 (research release) | Development series D1 → D3 (draft) |
 | --- | --- | --- |
 | Status | Frozen scope for the thirteen-tool research interface | Evolving development surface |
-| Tool count | Exactly thirteen | Twenty-four (D2 + `create_pou`; D3 draft) |
+| Tool count | Exactly thirteen | Twenty-seven (D2 + four POU lifecycle tools; D3 draft) |
 | OpenPLC pin | `f0bb418b9c3419e573dece4222558570f6a31378` (4.2.12) | `cc4b3bf874628deae0cdf71bc1ac20ec18ee342a` (v4.4.0) |
 | Qualified release claim | Qualification criteria defined; do not relabel development work as that release | No qualified-release claim |
 
@@ -31,6 +31,9 @@ The server exposes the following tools over local stdio through the official MCP
 | `read_pou` | Read-only source, exact-byte hash, and structured body inspection |
 | `create_pou` | Guarded creation; textual/hybrid bodies and empty native diagrams only in this draft |
 | `update_pou` | Legacy complete ST replacement or selected native POU fields |
+| `duplicate_pou` | Copy with verified identity and exact source revision |
+| `rename_pou` | Rename static proven references; refuse incomplete relevant scans |
+| `delete_pou` | Delete only with a conservative absence proof |
 | `list_variables` | Read-only POU declaration inspection |
 | `list_global_variables` | Read-only resource global-variable inspection |
 | `list_symbols` | Read-only engineering symbol discovery |
@@ -91,7 +94,7 @@ Machine-readable pins live in [`environment/validation.json`](https://github.com
 - Clone/export/import copy only recognized current-format engineering files (`project.json`, `library.json`, `pous/**`, `datatypes/**`, `devices/**` as recognized by the structure tool). `build/`, credentials, and unrecognized sidecar files are not included. All three operations require a recognized `library.json` for `plc-library`; shallow inspection remains unchanged. The ZIP package format is documented in [MCP tools](tools.md); it is **not** an official OpenPLC archive and **not** a legacy converter.
 - Project deletion is not an implicit lifecycle operation and is not exposed.
 - Compilation remains a separate explicit operation. Persistence success ≠ compiler acceptance ≠ runtime behavior.
-- D3 draft adds guarded `create_pou` and field-selective `update_pou`, default-denied outside authorized workspace roots. Graphical body/interface edits, reference-aware duplication/rename/delete, complete native namespace checks and native qualification remain BLOCKED. The draft must not be merged as a completed feature.
+- D3 draft adds guarded `create_pou` and field-selective `update_pou`, default-denied outside authorized workspace roots. New identities require the complete trusted native archive pool. Duplication and conservative static rename/delete use staged recoverable transactions. Graphical body/interface editing, graphical and dynamic reference refactoring, and complete native qualification remain BLOCKED. The draft must not be merged as a completed feature.
 - Feature 02 inspection tools are read-only. They apply project containment checks and never mutate sources during inspection. Python and C++ project sources are treated as data and are never executed.
 
 ## Platform support

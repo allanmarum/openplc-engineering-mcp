@@ -4,15 +4,19 @@ import contextlib
 import hashlib
 import json
 import os
+import stat
 import tempfile
 from pathlib import Path
+from typing import TypedDict
 
 from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.compiler import invalidate_diagnostics, project_operation_lock
 from openplc_engineering_mcp.openplc.pou_namespace import LibraryPool, check_native_namespace, library_pool
-from openplc_engineering_mcp.openplc.pou_source import serialize_source, validate_identity
-from openplc_engineering_mcp.openplc.pous import PouType, UpdatePouResult
+from openplc_engineering_mcp.openplc.pou_refactor import reference_changes, reidentify_source
+from openplc_engineering_mcp.openplc.pou_source import serialize_source, split_source, validate_identity
+from openplc_engineering_mcp.openplc.pou_transaction import FileChange, commit_pou_changes
+from openplc_engineering_mcp.openplc.pous import PouContent, PouType, UpdatePouResult, read_pou
 from openplc_engineering_mcp.openplc.project import list_source_files, load_project, recognized_project_files
 from openplc_engineering_mcp.openplc.recovery import require_recovered
 from openplc_engineering_mcp.openplc.symbols import list_symbols
@@ -165,3 +169,138 @@ def create_pou(
         _publish_new(root, target, replacement, snapshot, pool)
         invalidate_diagnostics(str(root))
         return {"name": pou_name, "content_hash": "sha256:" + hashlib.sha256(replacement).hexdigest()}
+
+
+class AffectedFile(TypedDict):
+    path: str
+    before_hash: str | None
+    after_hash: str | None
+
+
+class PouMutationResult(TypedDict):
+    name: str
+    content_hash: str | None
+    affected_files: list[AffectedFile]
+
+
+def _hash(raw: bytes | None) -> str | None:
+    return None if raw is None else "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def _selected_pou(
+    root: Path, snapshot: dict[str, bytes], name: str, expected_content_hash: str,
+) -> PouContent:
+    matches = [
+        path for path in snapshot if path.startswith("pous/") and Path(path).stem.casefold() == name.casefold()
+    ]
+    if len(matches) != 1:
+        raise ToolError(f"POU identity is absent or ambiguous: {name}")
+    target = read_pou(str(root), name)
+    if target["path"] != matches[0]:
+        raise ToolError(f"POU identity changed: {name}")
+    if target["content_hash"] != expected_content_hash or _hash(snapshot[matches[0]]) != expected_content_hash:
+        raise ToolError(f"POU changed since it was read: {name}")
+    if target["content"].encode("utf-8") != snapshot[matches[0]]:
+        raise ToolError(f"POU read-back does not match inspected revision: {name}")
+    return target
+
+
+def _new_destination(
+    root: Path, snapshot: dict[str, bytes], pool: LibraryPool, target: PouContent,
+    new_name: str, expected_absent: bool,
+) -> Path:
+    if expected_absent is not True:
+        raise ToolError("New POU identity requires expected_absent=true")
+    envelope = split_source(target["content"], target["type"], target["name"], target["language"])
+    extension = validate_identity(target["type"], target["language"], new_name, envelope.return_type)
+    _reject_name_collision(root, new_name, snapshot, pool)
+    destination = root / "pous" / _FOLDERS[target["type"]] / (new_name + extension)
+    if not destination.parent.is_dir() or destination.parent.resolve(strict=True) != destination.parent:
+        raise ToolError("Canonical native POU directory is missing or unsafe")
+    if destination.exists() or destination.is_symlink():
+        raise ToolError(f"POU destination already exists: {new_name}")
+    return destination
+
+
+def _commit(
+    root: Path, snapshot: dict[str, bytes], pool: LibraryPool, changes: list[FileChange],
+    name: str, new_raw: bytes | None,
+) -> PouMutationResult:
+    def verify_pool() -> None:
+        if library_pool() != pool:
+            raise ToolError("Native library pool changed during POU mutation; inspect again")
+
+    commit_pou_changes(root, snapshot, changes, lambda: _namespace_snapshot(root), verify_pool)
+    return {
+        "name": name,
+        "content_hash": _hash(new_raw),
+        "affected_files": [
+            {"path": change.path, "before_hash": _hash(change.before), "after_hash": _hash(change.after)}
+            for change in changes
+        ],
+    }
+
+
+def duplicate_pou(
+    project_path: str, pou_name: str, new_name: str, expected_content_hash: str, expected_absent: bool,
+) -> PouMutationResult:
+    """Copy one POU, retaining the original source and all external references."""
+    root = authorize_pou_project(project_path)
+    load_project(str(root))
+    with project_operation_lock(root):
+        require_recovered(root)
+        snapshot = _namespace_snapshot(root)
+        target = _selected_pou(root, snapshot, pou_name, expected_content_hash)
+        pool = library_pool()
+        destination = _new_destination(root, snapshot, pool, target, new_name, expected_absent)
+        replacement = reidentify_source(target, target["content"], new_name, copying=True).encode("utf-8")
+        mode = stat.S_IMODE((root / target["path"]).stat().st_mode)
+        change = FileChange(destination.relative_to(root).as_posix(), None, replacement, mode)
+        return _commit(root, snapshot, pool, [change], new_name, replacement)
+
+
+def rename_pou(
+    project_path: str, pou_name: str, new_name: str, expected_content_hash: str, expected_absent: bool,
+    expected_reference_hashes: dict[str, str] | None = None,
+) -> PouMutationResult:
+    """Rename one POU and only proven reference sites, with exact affected-file revisions."""
+    root = authorize_pou_project(project_path)
+    load_project(str(root))
+    with project_operation_lock(root):
+        require_recovered(root)
+        snapshot = _namespace_snapshot(root)
+        target = _selected_pou(root, snapshot, pou_name, expected_content_hash)
+        pool = library_pool()
+        check_native_namespace(snapshot, pool, pou_name)
+        destination = _new_destination(root, snapshot, pool, target, new_name, expected_absent)
+        replacement = reidentify_source(target, target["content"], new_name, copying=False).encode("utf-8")
+        references = reference_changes(root, snapshot, target, new_name)
+        required = {path: _hash(snapshot[path]) for path in references}
+        if (expected_reference_hashes or {}) != required:
+            raise ToolError(
+                "POU rename requires exact expected_reference_hashes for all affected files: "
+                + json.dumps(required, sort_keys=True)
+            )
+        old_path = target["path"]
+        mode = stat.S_IMODE((root / old_path).stat().st_mode)
+        changes = [FileChange(destination.relative_to(root).as_posix(), None, replacement, mode)]
+        for path, raw in sorted(references.items()):
+            changes.append(FileChange(path, snapshot[path], raw, stat.S_IMODE((root / path).stat().st_mode)))
+        changes.append(FileChange(old_path, snapshot[old_path], None, mode))
+        return _commit(root, snapshot, pool, changes, new_name, replacement)
+
+
+def delete_pou(project_path: str, pou_name: str, expected_content_hash: str) -> PouMutationResult:
+    """Delete an unreferenced POU only after a target-specific static absence proof."""
+    root = authorize_pou_project(project_path)
+    load_project(str(root))
+    with project_operation_lock(root):
+        require_recovered(root)
+        snapshot = _namespace_snapshot(root)
+        target = _selected_pou(root, snapshot, pou_name, expected_content_hash)
+        pool = library_pool()
+        check_native_namespace(snapshot, pool, pou_name)
+        reference_changes(root, snapshot, target, None)
+        path = target["path"]
+        mode = stat.S_IMODE((root / path).stat().st_mode)
+        return _commit(root, snapshot, pool, [FileChange(path, snapshot[path], None, mode)], pou_name, None)

@@ -37,7 +37,11 @@ from openplc_engineering_mcp.openplc.lifecycle import (
 )
 from openplc_engineering_mcp.openplc.overview import ProjectOverview
 from openplc_engineering_mcp.openplc.overview import get_project_overview as inspect_project_overview
+from openplc_engineering_mcp.openplc.pou_lifecycle import PouMutationResult
 from openplc_engineering_mcp.openplc.pou_lifecycle import create_pou as create_pou_source
+from openplc_engineering_mcp.openplc.pou_lifecycle import delete_pou as delete_pou_source
+from openplc_engineering_mcp.openplc.pou_lifecycle import duplicate_pou as duplicate_pou_source
+from openplc_engineering_mcp.openplc.pou_lifecycle import rename_pou as rename_pou_source
 from openplc_engineering_mcp.openplc.pous import PouContent, PouInfo, PouType, UpdatePouResult
 from openplc_engineering_mcp.openplc.pous import list_pous as inspect_pous
 from openplc_engineering_mcp.openplc.pous import read_pou as inspect_pou
@@ -172,6 +176,47 @@ def update_pou(
         declarations_text=declarations_text, body_text=body_text,
         documentation=documentation, return_type=return_type,
     )
+
+
+@mcp.tool(annotations=_LOCAL_WRITE)
+def duplicate_pou(
+    project_path: str, pou_name: str, new_name: str, expected_content_hash: str, expected_absent: bool,
+) -> PouMutationResult:
+    """Duplicate a POU with a new declaration identity and exact source revision.
+
+    Requires absence and the trusted library pool. External references stay
+    unchanged. Unsupported self references are refused; hybrid bodies are
+    copied verbatim rather than translated.
+    """
+    return duplicate_pou_source(project_path, pou_name, new_name, expected_content_hash, expected_absent)
+
+
+@mcp.tool(annotations=_LOCAL_WRITE)
+def rename_pou(
+    project_path: str, pou_name: str, new_name: str, expected_content_hash: str, expected_absent: bool,
+    expected_reference_hashes: dict[str, str] | None = None,
+) -> PouMutationResult:
+    """Rename a POU and proven static references, or refuse an incomplete impact scan.
+
+    A blocked precondition reports the exact hashes of affected reference
+    files. Supply those hashes in expected_reference_hashes to confirm the
+    inspected revision. Unclassified graphical, metadata or dynamic native
+    references block the operation. Publication is staged and recoverable,
+    not a cross-process atomic transaction.
+    """
+    return rename_pou_source(
+        project_path, pou_name, new_name, expected_content_hash, expected_absent, expected_reference_hashes,
+    )
+
+
+@mcp.tool(annotations=_LOCAL_WRITE)
+def delete_pou(project_path: str, pou_name: str, expected_content_hash: str) -> PouMutationResult:
+    """Delete an unreferenced POU with an exact revision and complete relevant static scan.
+
+    Refuses references, ambiguous identities, or opaque dynamic source that
+    prevents proving absence. Does not cascade or force deletion.
+    """
+    return delete_pou_source(project_path, pou_name, expected_content_hash)
 
 
 @mcp.tool(annotations=_READ_ONLY)

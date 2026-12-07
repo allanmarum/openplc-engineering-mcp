@@ -2,9 +2,9 @@
 
 ## Current implementation
 
-The project is an experimental MCP server for local OpenPLC engineering operations. [Release contract revision 1](release-contract.md) freezes the thirteen-tool research interface. The current development surface is the twenty-four-tool [development contract D3 (draft)](development-contract.md), which adds incomplete POU lifecycle development to D2. Neither document asserts that release qualification is complete.
+The project is an experimental MCP server for local OpenPLC engineering operations. [Release contract revision 1](release-contract.md) freezes the thirteen-tool research interface. The current development surface is the twenty-seven-tool [development contract D3 (draft)](development-contract.md), which adds incomplete POU lifecycle development to D2. Neither document asserts that release qualification is complete.
 
-Project, execution-configuration, physical-I/O, data-type, POU, variable, symbol, reference, and diagnostic inspection is read-only. Local write-capable operations are `create_pou`, `update_pou`, compilation, and the lifecycle tools (`create_project`, `update_project_metadata`, `clone_project`, `export_project`, `import_project`). Lifecycle source projects, import archives and destinations require authorized workspace roots. Metadata updates maintain a persistent recovery guard that blocks unsafe operations until a trusted operator recovers an incomplete transaction.
+Project, execution-configuration, physical-I/O, data-type, POU, variable, symbol, reference, and diagnostic inspection is read-only. Local write-capable operations are `create_pou`, `update_pou`, `duplicate_pou`, `rename_pou`, `delete_pou`, compilation, and the lifecycle tools (`create_project`, `update_project_metadata`, `clone_project`, `export_project`, `import_project`). Lifecycle source projects, import archives and destinations require authorized workspace roots. Metadata updates maintain a persistent recovery guard that blocks unsafe operations until a trusted operator recovers an incomplete transaction.
 
 ## Project format
 
@@ -64,7 +64,7 @@ The implementation currently covers:
 
 The current server does not provide:
 
-- POU duplication, deletion, renaming, type conversion, or language conversion;
+- complete graphical/dynamic reference refactoring, POU type conversion, or language conversion;
 - native nonempty LD/FBD domain graph authoring and replacement;
 - project, execution, device, data-type, or resource-level configuration modification (except verified project/library metadata fields);
 - data-type creation, modification, deletion, or recursive resolution;

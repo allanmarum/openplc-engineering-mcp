@@ -2,7 +2,7 @@
 
 The [development contract](development-contract.md) records the current D3 draft tool surface. [Release contract revision 1](release-contract.md) remains the frozen thirteen-tool research interface. This document is the source for detailed inputs, outputs, errors, and operation semantics.
 
-The current server registers the twenty-four domain-oriented tools listed in the [development contract](development-contract.md). All tools use `open_world_hint: false`. Inspection and diagnostics tools are read-only. Local-write tools are `compile_project`, `create_pou`, `update_pou`, `create_project`, `update_project_metadata`, `clone_project`, `export_project`, and `import_project`. Compilation may write local build artifacts through the OpenPLC CLI; lifecycle sources and destinations are constrained by `OPENPLC_MCP_WORKSPACE_ROOTS`.
+The current server registers the twenty-seven domain-oriented tools listed in the [development contract](development-contract.md). All tools use `open_world_hint: false`. Inspection and diagnostics tools are read-only. Local-write tools are `compile_project`, `create_pou`, `update_pou`, `duplicate_pou`, `rename_pou`, `delete_pou`, `create_project`, `update_project_metadata`, `clone_project`, `export_project`, and `import_project`. Compilation may write local build artifacts through the OpenPLC CLI; lifecycle sources and destinations are constrained by `OPENPLC_MCP_WORKSPACE_ROOTS`.
 
 The public registrations live in `src/openplc_engineering_mcp/server.py`. OpenPLC behavior is grouped by responsibility under `src/openplc_engineering_mcp/openplc/`.
 
@@ -20,6 +20,9 @@ All project-inspection tools target the **current OpenPLC Editor project format 
 | `read_pou` | yes | Read a POU by domain name with structured body inspection |
 | `create_pou` | no | Create a canonical POU with absence precondition (D3 draft) |
 | `update_pou` | no | Replace ST source or edit selected POU fields (D3 draft) |
+| `duplicate_pou` | no | Duplicate POU with verified identity (D3 draft) |
+| `rename_pou` | no | Rename POU and proven static references (D3 draft) |
+| `delete_pou` | no | Delete a POU only after a relevant absence proof (D3 draft) |
 | `list_variables` | yes | Inspect variables declared by a POU |
 | `list_global_variables` | yes | Inspect the project's resource-level global variables |
 | `list_symbols` | yes | Discover engineering symbols (types, GVLs, builtins, libraries, tasks, I/O, communication, POUs) |
@@ -296,6 +299,26 @@ Selected field edits support ST/IL/Python/C++; graphical documentation is editab
 All POU mutations require an authorized workspace root. Case-insensitive duplicate stems, stale hashes, symlink targets, invalid identities/envelopes and filesystem failures reject without replacement. Single-file publication is staged and atomically replaced; it is not synchronized with other processes or the Editor. See [POU update](openplc-projects.md#pou-update). Successful mutations invalidate cached diagnostics.
 
 Returns `{"name":"Demo","content_hash":"sha256:..."}`. Use `read_pou` to confirm persisted content; use `compile_project` separately to check compiler validity.
+
+## POU identity lifecycle (D3 draft)
+
+All three tools require authorized workspace roots, an exact source hash from `read_pou`, and the complete server-configured native library pool. They do not operate on a raw caller-supplied path. Source/destination names are case-sensitive for selection and case-insensitive for collision checks.
+
+### `duplicate_pou`
+
+Arguments: `project_path`, `pou_name`, `new_name`, `expected_content_hash`, `expected_absent: true`. Copies the source into the canonical category directory, updates its declaration identity, and rewrites proven implicit Function return assignments (ST line/statement start, IL ST/STN) or a native graph's root identity. External references and the original source remain unchanged. Other self references are refused. Hybrid code is copied verbatim only when there is no explicit old-name token; dynamic self-reference equivalence is not qualified.
+
+### `rename_pou`
+
+Arguments: `project_path`, `pou_name`, `new_name`, `expected_content_hash`, `expected_absent: true`, optional `expected_reference_hashes` (mapping of affected engineering-relative file identities to exact SHA-256 revisions). If reference hashes are missing or stale, the error returns the required map without writing. Supported proven external rewrites are textual function calls confirmed by D2 reference coordinates, simple IEC function-block type declarations, and Program Instance `program` bindings in project metadata. Unrelated bytes remain unchanged.
+
+### `delete_pou`
+
+Arguments: `project_path`, `pou_name`, `expected_content_hash`. Deletes only when the target-specific scan proves no incoming relevant references. No force or cascade option. Deletion of a referenced POU or opaque/incomplete relevant reference scan is rejected.
+
+Rename and delete supplement the partial general reference index with a scan of all recognized native engineering bytes, including HMI and device data. Unclassified target occurrences, duplicate/legacy POU identities, unresolved graph references, ambiguous declarations, and nonempty dynamic host-language bodies in other POUs cause a blocking error with file/reason. This is a conservative static subset, not a general type checker or full native refactoring qualification.
+
+All three return `name`, `content_hash` (null for deletion), and `affected_files` (path, before_hash, after_hash; null means absent). Transactions stage old/new bytes, write a persistent version-2 recovery record, recheck all scanned inputs and the library pool, publish one file at a time, and restore verified previous bytes on failure. There is no cross-process lock or multi-file atomic visibility. If rollback cannot be proved, the record blocks further unsafe operations. An operator must inspect the record's `changes` entries, compare current bytes to `before_base64`/`after_base64`, restore originals (null means remove only the transaction-created file), restore modes, verify all affected bytes, then remove the record; never overwrite unrelated external edits.
 
 ## `list_variables`
 

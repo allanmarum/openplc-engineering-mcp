@@ -1,5 +1,6 @@
 """Guarded creation and independent source-field updates."""
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from conftest import requires_symlinks
 from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc import pou_lifecycle
-from openplc_engineering_mcp.openplc.pou_lifecycle import create_pou
+from openplc_engineering_mcp.openplc.pou_lifecycle import create_pou, delete_pou, duplicate_pou, rename_pou
 from openplc_engineering_mcp.openplc.pous import PouType, read_pou, update_pou
 
 
@@ -208,3 +209,120 @@ def test_create_rejects_missing_active_library(project: Path) -> None:
     metadata.write_text(json.dumps(document))
     with pytest.raises(ToolError, match="missing active library"):
         create_pou(str(project), "Demo", "program", "st", True)
+
+
+def _revision(raw: bytes) -> str:
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def test_duplicate_function_rewrites_only_implicit_return_identity(project: Path) -> None:
+    result = create_pou(
+        str(project), "Calculate", "function", "st", True,
+        declarations_text="VAR_INPUT\n    value : INT;\nEND_VAR",
+        body_text="Calculate := value + 1;", return_type="INT", documentation="Calculate docs",
+    )
+    original = read_pou(str(project), "Calculate")
+    duplicate = duplicate_pou(str(project), "Calculate", "CopyCalc", result["content_hash"], True)
+    after = read_pou(str(project), "CopyCalc")
+    assert after["body_text"] == "CopyCalc := value + 1;"
+    assert after["documentation"] == "Calculate docs"
+    assert after["content_hash"] == duplicate["content_hash"]
+    assert read_pou(str(project), "Calculate") == original
+    assert len(duplicate["affected_files"]) == 1
+
+
+@pytest.mark.parametrize("language", ["st", "il", "ld", "fbd", "python", "cpp"])
+def test_duplicate_all_native_representations(project: Path, language: str) -> None:
+    created = create_pou(
+        str(project), "OriginalBlock", "function-block", language, True,
+        declarations_text="VAR\n flag : BOOL;\nEND_VAR",
+    )
+    result = duplicate_pou(str(project), "OriginalBlock", "OtherBlock", created["content_hash"], True)
+    original = read_pou(str(project), "OriginalBlock")
+    copied = read_pou(str(project), "OtherBlock")
+    assert original["content_hash"] == created["content_hash"]
+    assert copied["content_hash"] == result["content_hash"]
+    assert copied["language"] == language
+    assert copied["content"] == original["content"].replace("OriginalBlock", "OtherBlock")
+
+
+def test_rename_referenced_function_requires_exact_caller_revision(project: Path) -> None:
+    fn = create_pou(str(project), "Compute", "function", "st", True, return_type="INT",
+                    body_text="Compute := 7;")
+    caller = create_pou(str(project), "Caller", "program", "st", True,
+                        declarations_text="VAR\n result : INT;\nEND_VAR", body_text="result := Compute();")
+    path = "pous/programs/Caller.st"
+    before = (project / path).read_bytes()
+    with pytest.raises(ToolError, match="expected_reference_hashes"):
+        rename_pou(str(project), "Compute", "ComputeNew", fn["content_hash"], True)
+    assert (project / path).read_bytes() == before
+    result = rename_pou(str(project), "Compute", "ComputeNew", fn["content_hash"], True,
+                        {path: caller["content_hash"]})
+    assert not (project / "pous/functions/Compute.st").exists()
+    assert (project / path).read_bytes() == before.replace(b"Compute", b"ComputeNew")
+    assert read_pou(str(project), "ComputeNew")["body_text"] == "ComputeNew := 7;"
+    assert len(result["affected_files"]) == 3
+
+
+def test_rename_program_preserves_metadata_bytes(project: Path) -> None:
+    result = create_pou(str(project), "OldProgram", "program", "st", True)
+    metadata = (
+        b'{ "meta": {"name":"Lifecycle", "type":"plc-project"},\n'
+        b' "data": {"configuration":{"resource":{"tasks": [],"instances":['
+        b'{"name":"Instance1", "task":"Cycle", "program" : "OldProgram", "custom": 9}]}}}, "other":true }\n'
+    )
+    (project / "project.json").write_bytes(metadata)
+    with pytest.raises(ToolError, match="expected_reference_hashes"):
+        rename_pou(str(project), "OldProgram", "NewProgram", result["content_hash"], True)
+    rename_pou(
+        str(project), "OldProgram", "NewProgram", result["content_hash"], True,
+        {"project.json": _revision(metadata)},
+    )
+    assert (project / "project.json").read_bytes() == metadata.replace(b"OldProgram", b"NewProgram")
+
+
+def test_rename_function_block_type_declaration(project: Path) -> None:
+    created = create_pou(str(project), "MotorBlock", "function-block", "st", True)
+    caller = create_pou(
+        str(project), "Caller", "program", "st", True,
+        declarations_text="VAR\n    motor : MotorBlock;\nEND_VAR", body_text="motor();",
+    )
+    path = "pous/programs/Caller.st"
+    before = (project / path).read_bytes()
+    rename_pou(str(project), "MotorBlock", "DriveBlock", created["content_hash"], True,
+               {path: caller["content_hash"]})
+    assert (project / path).read_bytes() == before.replace(b"MotorBlock", b"DriveBlock")
+
+
+def test_delete_referenced_then_unreferenced_pou(project: Path) -> None:
+    fn = create_pou(str(project), "Compute", "function", "st", True, return_type="INT",
+                    body_text="Compute := 7;")
+    caller = create_pou(str(project), "Caller", "program", "st", True,
+                        declarations_text="VAR\n result : INT;\nEND_VAR", body_text="result := Compute();")
+    with pytest.raises(ToolError, match="referenced by POU Caller"):
+        delete_pou(str(project), "Compute", fn["content_hash"])
+    update_pou(str(project), "Caller", None, caller["content_hash"], body_text="result := 0;")
+    result = delete_pou(str(project), "Compute", fn["content_hash"])
+    assert result["content_hash"] is None
+    assert result["affected_files"][0]["after_hash"] is None
+    assert not (project / "pous/functions/Compute.st").exists()
+
+
+def test_refactor_rejects_opaque_host_language_even_without_name(project: Path) -> None:
+    target = create_pou(str(project), "Compute", "function", "st", True, return_type="INT",
+                        body_text="Compute := 7;")
+    create_pou(str(project), "Hybrid", "function-block", "python", True, body_text="def block_loop(): pass")
+    with pytest.raises(ToolError, match="dynamic host-language references"):
+        delete_pou(str(project), "Compute", target["content_hash"])
+    with pytest.raises(ToolError, match="dynamic host-language references"):
+        rename_pou(str(project), "Compute", "Renamed", target["content_hash"], True)
+
+
+def test_refactor_stale_hash_and_collision_do_not_write(project: Path) -> None:
+    created = create_pou(str(project), "OriginalBlock", "function-block", "st", True)
+    create_pou(str(project), "Taken", "program", "st", True)
+    with pytest.raises(ToolError, match="changed since it was read"):
+        duplicate_pou(str(project), "OriginalBlock", "OtherBlock", "sha256:" + "0" * 64, True)
+    with pytest.raises(ToolError, match="name already exists"):
+        rename_pou(str(project), "OriginalBlock", "tAkEn", created["content_hash"], True)
+    assert read_pou(str(project), "OriginalBlock")["content_hash"] == created["content_hash"]

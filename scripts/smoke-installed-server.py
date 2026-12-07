@@ -56,8 +56,8 @@ async def smoke(command: str, project: Path) -> None:
             async with ClientSession(*streams) as session:
                 await session.initialize()
                 listed = await session.list_tools()
-                if len(listed.tools) != 24:
-                    raise RuntimeError(f"expected twenty-four tools, found {len(listed.tools)}")
+                if len(listed.tools) != 27:
+                    raise RuntimeError(f"expected twenty-seven tools, found {len(listed.tools)}")
 
                 is_error, payload, _ = await call(
                     "validate_project", {"project_path": str(project)}

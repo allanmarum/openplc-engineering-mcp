@@ -316,7 +316,7 @@ async def verify(root: Path) -> None:
                 await session.initialize()
                 listed = await session.list_tools()
                 names = sorted(tool.name for tool in listed.tools)
-                expect("twenty-four discoverable tools", 24, len(names))
+                expect("twenty-seven discoverable tools", 27, len(names))
 
                 async def call(name: str, **extra) -> dict:
                     result = await session.call_tool(name, {"project_path": str(project), **extra})
