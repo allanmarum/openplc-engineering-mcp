@@ -303,3 +303,13 @@ def test_parse_pou_envelope_does_not_mutate_content(tmp_path: Path) -> None:
     envelope = parse_pou_envelope(content, "program", "MAIN", "st")
     assert envelope["body_kind"] == "textual"
     assert content.endswith("END_PROGRAM\n")
+
+
+def test_read_bom_prefixed_pou_without_documentation(tmp_path: Path) -> None:
+    project = _write_project(tmp_path)
+    content = "\ufeffPROGRAM MAIN\nVAR\nEND_VAR\nx := 1;\nEND_PROGRAM\n"
+    (project / "pous" / "programs" / "MAIN.st").write_bytes(content.encode("utf-8"))
+    result = read_pou(str(project), "MAIN")
+    assert result["content"] == content
+    assert result["body_text"] == "x := 1;"
+    assert result["analysis_completeness"] == "complete"

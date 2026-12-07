@@ -106,3 +106,12 @@ def test_native_parser_ambiguous_keywords_are_rejected() -> None:
 def test_missing_terminal_is_rejected() -> None:
     with pytest.raises(ToolError, match="final END_PROGRAM"):
         split_source("PROGRAM Demo\nx := 1;", "program", "Demo", "st")
+
+
+def test_reject_nested_declaration_block() -> None:
+    with pytest.raises(ToolError, match="missing END_VAR"):
+        serialize_source(
+            "program", "Demo", "st",
+            declarations="VAR\n x : INT;\nVAR_INPUT\n y : INT;\nEND_VAR",
+            body="",
+        )

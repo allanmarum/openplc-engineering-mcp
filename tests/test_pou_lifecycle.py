@@ -123,3 +123,45 @@ def test_symlinked_destination_directory_is_rejected(project: Path, tmp_path: Pa
     with pytest.raises(ToolError, match="Symbolic link"):
         create_pou(str(project), "Demo", "program", "st", True)
     assert not list(outside.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("language", "body", "replacement"),
+    [
+        (
+            "cpp",
+            'void loop()\n{\n    const char* text = "END_FUNCTION_BLOCK";\n}',
+            'void loop()\n{\n    const char* text = "changed";\n}',
+        ),
+        (
+            "python",
+            'def block_loop():\n    return "END_FUNCTION_BLOCK"',
+            'def block_loop():\n    return "updated"',
+        ),
+    ],
+)
+def test_hybrid_create_and_edit_read_back_complete_body(
+    project: Path, language: str, body: str, replacement: str
+) -> None:
+    created = create_pou(
+        str(project), "Demo", "function-block", language, True,
+        declarations_text="VAR\n flag : BOOL;\nEND_VAR",
+        body_text=body,
+    )
+    before = read_pou(str(project), "Demo")
+    assert before["body_text"] == body
+    updated = update_pou(str(project), "Demo", None, created["content_hash"], body_text=replacement)
+    after = read_pou(str(project), "Demo")
+    assert after["body_text"] == replacement
+    assert after["content_hash"] == updated["content_hash"]
+
+
+def test_invalid_nested_signature_leaves_existing_source_unchanged(project: Path) -> None:
+    created = create_pou(str(project), "Demo", "program", "st", True, body_text="x := 1;")
+    before = read_pou(str(project), "Demo")
+    with pytest.raises(ToolError, match="missing END_VAR"):
+        update_pou(
+            str(project), "Demo", None, created["content_hash"],
+            declarations_text="VAR\n x : INT;\nVAR_INPUT\n y : INT;\nEND_VAR",
+        )
+    assert read_pou(str(project), "Demo") == before

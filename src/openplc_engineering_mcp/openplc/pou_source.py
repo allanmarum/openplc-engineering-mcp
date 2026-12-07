@@ -82,6 +82,11 @@ def _declaration_end(region: str, *, graphical: bool = False) -> int:
         closing = _END_VAR.search(code, opening.end())
         if closing is None:
             raise ToolError("Declaration block is missing END_VAR")
+        # A new declaration section cannot begin inside an open one. Otherwise
+        # the closing keyword of the second section is mistaken for the first.
+        for line in code[opening.end():closing.start()].splitlines():
+            if _VAR.match(line):
+                raise ToolError("Declaration block is missing END_VAR before another VAR block")
         pos = closing.end()
     return pos
 
