@@ -1,0 +1,125 @@
+"""Guarded creation and independent source-field updates."""
+
+import json
+from pathlib import Path
+
+import pytest
+from conftest import requires_symlinks
+from mcp.server.mcpserver.exceptions import ToolError
+
+from openplc_engineering_mcp.openplc import pou_lifecycle
+from openplc_engineering_mcp.openplc.pou_lifecycle import create_pou
+from openplc_engineering_mcp.openplc.pous import PouType, read_pou, update_pou
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("OPENPLC_MCP_WORKSPACE_ROOTS", str(tmp_path))
+    root = tmp_path / "project"
+    for folder in ("programs", "functions", "function-blocks"):
+        (root / "pous" / folder).mkdir(parents=True)
+    (root / "project.json").write_text(
+        json.dumps({"meta": {"name": "Lifecycle", "type": "plc-project"}}),
+        encoding="utf-8",
+    )
+    return root
+
+
+@pytest.mark.parametrize("language", ["st", "il", "ld", "fbd"])
+@pytest.mark.parametrize("pou_type", ["program", "function-block", "function"])
+def test_create_native_iec_envelope(project: Path, language: str, pou_type: PouType) -> None:
+    result = create_pou(
+        str(project), "Demo", pou_type, language, True,
+        declarations_text="VAR\n    flag : BOOL;\nEND_VAR",
+        body_text=None,
+        return_type="BOOL" if pou_type == "function" else None,
+    )
+    read = read_pou(str(project), "Demo")
+    assert read["type"] == pou_type
+    assert read["language"] == language
+    assert result["content_hash"] == read["content_hash"]
+    assert "flag : BOOL" in read["content"]
+    if language in {"ld", "fbd"}:
+        assert read["graph"] is not None
+
+
+@pytest.mark.parametrize(
+    ("language", "body", "replacement"),
+    [
+        ("st", "flag := TRUE;", "flag := FALSE;"),
+        ("il", "LD TRUE\nST flag", "LD FALSE\nST flag"),
+        ("python", "def block_loop():\n    return None", "def block_loop():\n    return 1"),
+        ("cpp", "void loop() {}", "void loop() { int x = 1; }"),
+    ],
+)
+def test_create_and_update_text_body(
+    project: Path, language: str, body: str, replacement: str
+) -> None:
+    result = create_pou(
+        str(project), "Demo", "function-block", language, True,
+        declarations_text="VAR\n flag : BOOL;\nEND_VAR",
+        body_text=body, documentation="keep me",
+    )
+    before = read_pou(str(project), "Demo")
+    updated = update_pou(str(project), "Demo", None, result["content_hash"], body_text=replacement)
+    after = read_pou(str(project), "Demo")
+    assert after["body_text"] == replacement
+    assert after["documentation"] == "keep me"
+    assert updated["content_hash"] == after["content_hash"]
+    assert before["content_hash"] != after["content_hash"]
+    assert "VAR\n flag : BOOL;\nEND_VAR" in after["content"]
+
+
+def test_creation_requires_absence_and_refuses_case_collision(project: Path) -> None:
+    with pytest.raises(ToolError, match="expected_absent"):
+        create_pou(str(project), "Demo", "program", "st", False)
+    first = create_pou(str(project), "Demo", "program", "st", True)
+    with pytest.raises(ToolError, match="name already exists"):
+        create_pou(str(project), "dEmO", "function-block", "il", True)
+    assert read_pou(str(project), "Demo")["content_hash"] == first["content_hash"]
+
+
+def test_creation_and_update_default_deny(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = create_pou(str(project), "Demo", "program", "st", True)
+    monkeypatch.delenv("OPENPLC_MCP_WORKSPACE_ROOTS")
+    with pytest.raises(ToolError, match="No authorized workspace roots"):
+        create_pou(str(project), "Other", "program", "st", True)
+    with pytest.raises(ToolError, match="No authorized workspace roots"):
+        update_pou(str(project), "Demo", None, first["content_hash"], body_text="x := 1;")
+
+
+def test_failed_create_does_not_replace_or_leave_staged_file(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_link(*args: object, **kwargs: object) -> None:
+        raise OSError("injected link failure")
+
+    before = (project / "project.json").read_bytes()
+    monkeypatch.setattr(pou_lifecycle.os, "link", fail_link)
+    with pytest.raises(ToolError, match="injected link failure"):
+        create_pou(str(project), "Demo", "program", "st", True)
+    assert not list((project / "pous" / "programs").iterdir())
+    assert (project / "project.json").read_bytes() == before
+
+
+def test_stale_field_update_does_not_write(project: Path) -> None:
+    created = create_pou(str(project), "Demo", "program", "st", True, body_text="x := 1;")
+    update_pou(str(project), "Demo", None, created["content_hash"], body_text="x := 2;")
+    before = read_pou(str(project), "Demo")["content"]
+    with pytest.raises(ToolError, match="changed since it was read"):
+        update_pou(str(project), "Demo", None, created["content_hash"], body_text="x := 3;")
+    assert read_pou(str(project), "Demo")["content"] == before
+
+
+@requires_symlinks
+def test_symlinked_destination_directory_is_rejected(project: Path, tmp_path: Path) -> None:
+    programs = project / "pous" / "programs"
+    programs.rmdir()
+    outside = tmp_path / "external"
+    outside.mkdir()
+    programs.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ToolError, match="Symbolic link"):
+        create_pou(str(project), "Demo", "program", "st", True)
+    assert not list(outside.iterdir())

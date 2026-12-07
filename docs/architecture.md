@@ -51,7 +51,7 @@ The server provides a small domain-oriented interface between an MCP-compatible 
 3. **Keep OpenPLC authoritative.** Do not copy the complete OpenPLC project schema or reimplement compilation semantics inside the MCP server.
 4. **Support the current project format only.** Historical OpenPLC project representations, migrations, and compatibility fallbacks are outside the architecture boundary.
 5. **Prefer small functions and direct code.** Add layers only when a concrete requirement makes them necessary.
-6. **Expand capabilities incrementally.** Inspection and diagnostics are read-only. Local writes are compilation, `update_pou`, and the lifecycle tools in `lifecycle.py`, constrained by `workspace.py`.
+6. **Expand capabilities incrementally.** Inspection and diagnostics are read-only. Local writes are compilation, `create_pou`, `update_pou`, and the lifecycle tools in `lifecycle.py`, constrained by `workspace.py`.
 
 ## Module responsibilities
 
@@ -117,7 +117,7 @@ Responsible for POU behavior:
 - deriving structured identity fields (body kind, documentation, return type, analysis completeness);
 - mapping recognized source suffixes to reported languages;
 - returning deduplicated, sorted POU information;
-- replacing the complete content of one existing Structured Text POU with identity validation, required optimistic concurrency, and atomic single-file replacement.
+- replacing an existing ST source or selected POU fields with identity validation, required optimistic concurrency, and atomic single-file replacement; D3 draft creation uses `pou_lifecycle.py` and lossless envelopes in `pou_source.py`.
 
 Structured inspection never mutates sources. Graphical domain extraction lives in `graphical.py`.
 
@@ -234,7 +234,7 @@ There are no service, repository, adapter, client, project-version resolver, or 
 
 Most behavior is stateless. Lifecycle operations are stateless aside from filesystem effects. The only current process state is the latest compiler diagnostics stored by `openplc/compiler.py` for each resolved project path. This state is replaced by a later completed compilation of the same project, and dropped when `openplc/pous.py` physically replaces a POU or when a compilation attempt produces no new result; it disappears when the server process stops.
 
-Alongside the diagnostics, `openplc/compiler.py` keeps one lock per resolved project path. `compile_project` (executed as a cancellable async tool whose CLI runs in a worker thread), `update_pou`, metadata updates, and source snapshots for clone/export hold that lock for their mutations or reads, so same-project operations serialize. Metadata and POU changes invalidate cached diagnostics. Read-only tools take no lock, and different projects never share one.
+Alongside the diagnostics, `openplc/compiler.py` keeps one lock per resolved project path. `compile_project` (executed as a cancellable async tool whose CLI runs in a worker thread), `create_pou`, `update_pou`, metadata updates, and source snapshots for clone/export hold that lock for their mutations or reads, so same-project operations serialize. Metadata and POU changes invalidate cached diagnostics. Read-only tools take no lock, and different projects never share one.
 
 ## Transport
 

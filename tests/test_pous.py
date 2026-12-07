@@ -14,6 +14,11 @@ from openplc_engineering_mcp.openplc.pous import list_pous, read_pou, update_pou
 from openplc_engineering_mcp.openplc.variables import list_variables
 
 
+@pytest.fixture(autouse=True)
+def authorize_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENPLC_MCP_WORKSPACE_ROOTS", str(tmp_path))
+
+
 def make_project(root: Path) -> Path:
     (root / "pous" / "programs").mkdir(parents=True)
     (root / "pous" / "function-blocks").mkdir(parents=True)

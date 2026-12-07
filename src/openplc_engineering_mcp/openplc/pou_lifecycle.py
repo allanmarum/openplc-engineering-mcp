@@ -1,6 +1,7 @@
 """Guarded, no-clobber POU creation for current native project layouts."""
 
 import contextlib
+import hashlib
 import json
 import os
 import tempfile
@@ -10,7 +11,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.compiler import invalidate_diagnostics, project_operation_lock
 from openplc_engineering_mcp.openplc.pou_source import serialize_source, validate_identity
-from openplc_engineering_mcp.openplc.pous import PouType, UpdatePouResult, read_pou
+from openplc_engineering_mcp.openplc.pous import PouType, UpdatePouResult
 from openplc_engineering_mcp.openplc.project import load_project, recognized_project_files
 from openplc_engineering_mcp.openplc.recovery import require_recovered
 from openplc_engineering_mcp.openplc.symbols import list_symbols
@@ -157,5 +158,4 @@ def create_pou(
             raise ToolError("POU source must be UTF-8 encodable") from exc
         _publish_new(root, target, replacement, snapshot)
         invalidate_diagnostics(str(root))
-        result = read_pou(str(root), pou_name)
-        return {"name": result["name"], "content_hash": result["content_hash"]}
+        return {"name": pou_name, "content_hash": "sha256:" + hashlib.sha256(replacement).hexdigest()}

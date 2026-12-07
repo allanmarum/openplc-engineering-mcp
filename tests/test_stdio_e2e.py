@@ -37,6 +37,7 @@ async def test_stdio_project_round_trip(tmp_path: Path) -> None:
         command=sys.executable,
         args=["-m", "openplc_engineering_mcp.server"],
         cwd=tmp_path,
+        env={**os.environ, "OPENPLC_MCP_WORKSPACE_ROOTS": str(tmp_path)},
     )
 
     # Bound protocol waits; the SDK owns and reaps the child even on failure/cancellation.
