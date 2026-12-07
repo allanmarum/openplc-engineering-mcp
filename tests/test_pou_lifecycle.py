@@ -15,6 +15,13 @@ from openplc_engineering_mcp.openplc.pous import PouType, read_pou, update_pou
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("OPENPLC_MCP_WORKSPACE_ROOTS", str(tmp_path))
+    pool = tmp_path / "library-pool"
+    pool.mkdir()
+    (pool / "standard.stlib").write_text(json.dumps({
+        "manifest": {"name": "standard", "functions": [{"name": "LibraryFunction"}],
+                     "functionBlocks": [], "types": []}
+    }), encoding="utf-8")
+    monkeypatch.setenv("OPENPLC_MCP_LIBRARY_ROOTS", str(pool))
     root = tmp_path / "project"
     for folder in ("programs", "functions", "function-blocks"):
         (root / "pous" / folder).mkdir(parents=True)
@@ -165,3 +172,39 @@ def test_invalid_nested_signature_leaves_existing_source_unchanged(project: Path
             declarations_text="VAR\n x : INT;\nVAR_INPUT\n y : INT;\nEND_VAR",
         )
     assert read_pou(str(project), "Demo") == before
+
+
+def test_create_requires_trusted_library_namespace(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENPLC_MCP_LIBRARY_ROOTS")
+    with pytest.raises(ToolError, match="Native library namespace unavailable"):
+        create_pou(str(project), "Demo", "program", "st", True)
+    assert not list((project / "pous" / "programs").iterdir())
+
+
+def test_create_rejects_installed_library_symbol(project: Path) -> None:
+    with pytest.raises(ToolError, match="native library symbol"):
+        create_pou(str(project), "libraryFUNCTION", "function-block", "st", True)
+
+
+def test_create_rejects_hmi_and_ethercat_names(project: Path) -> None:
+    hmi = project / "hmi"
+    hmi.mkdir()
+    (hmi / "Panel.st").write_text("FUNCTION_BLOCK Panel\nEND_FUNCTION_BLOCK", encoding="utf-8")
+    remotes = project / "devices" / "remote"
+    remotes.mkdir(parents=True)
+    (remotes / "Bus.json").write_text(
+        json.dumps({"name": "Bus", "ethercatConfig": {"devices": [{"name": "Drive"}]}}),
+        encoding="utf-8",
+    )
+    for name in ("panel", "bus", "drive"):
+        with pytest.raises(ToolError, match="native workspace element"):
+            create_pou(str(project), name, "program", "st", True)
+
+
+def test_create_rejects_missing_active_library(project: Path) -> None:
+    metadata = project / "project.json"
+    document = json.loads(metadata.read_text())
+    document["data"] = {"libraries": [{"name": "missing"}]}
+    metadata.write_text(json.dumps(document))
+    with pytest.raises(ToolError, match="missing active library"):
+        create_pou(str(project), "Demo", "program", "st", True)

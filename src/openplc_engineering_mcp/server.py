@@ -138,7 +138,8 @@ def create_pou(
 ) -> UpdatePouResult:
     """Create a native POU without overwriting an existing engineering identity.
 
-    Requires expected_absent=true and an authorized workspace root. Python
+    Requires expected_absent=true, an authorized workspace root, and a
+    configured native library pool. Python
     and C++ support Function Blocks only. LD/FBD currently accept an empty
     native body; raw graphical JSON is rejected. Compile separately.
     """

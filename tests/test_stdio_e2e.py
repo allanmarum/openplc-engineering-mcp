@@ -32,13 +32,17 @@ async def test_stdio_project_round_trip(tmp_path: Path) -> None:
     pou.parent.mkdir(parents=True)
     pou.write_bytes(source.encode("utf-8"))
     (tmp_path / "pous" / "function-blocks").mkdir()
+    pool = tmp_path / "library-pool"
+    pool.mkdir()
+    (pool / "standard.stlib").write_text(json.dumps({"manifest": {"name": "standard"}}))
     replacement = "PROGRAM MAIN\n    (* Updated through stdio: ação *)\nEND_PROGRAM\n"
     arguments = {"project_path": str(tmp_path), "pou_name": "MAIN"}
     server = StdioServerParameters(
         command=sys.executable,
         args=["-m", "openplc_engineering_mcp.server"],
         cwd=tmp_path,
-        env={**os.environ, "OPENPLC_MCP_WORKSPACE_ROOTS": str(tmp_path)},
+        env={**os.environ, "OPENPLC_MCP_WORKSPACE_ROOTS": str(tmp_path),
+             "OPENPLC_MCP_LIBRARY_ROOTS": str(pool)},
     )
 
     # Bound protocol waits; the SDK owns and reaps the child even on failure/cancellation.

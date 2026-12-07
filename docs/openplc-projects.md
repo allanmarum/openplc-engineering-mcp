@@ -228,7 +228,7 @@ An empty POU name, an unknown POU name, or an unreadable selected source is rais
 
 ## POU creation (D3 draft)
 
-`create_pou` publishes a new canonical source file only after checking workspace authorization, the absence precondition, known engineering names, symlinks, and the unchanged engineering snapshot. Textual and hybrid bodies are supported; LD/FBD creation currently emits the native empty body shape only. No raw graphical JSON is accepted. Full namespace resolution against the native library pool and nonempty native graph construction are still blocked.
+`create_pou` publishes a new canonical source file only after checking workspace authorization, the absence precondition, known engineering names, symlinks, and the unchanged engineering snapshot. Textual and hybrid bodies are supported; LD/FBD creation currently emits the native empty body shape only. No raw graphical JSON is accepted. The operator configures the complete native library archive pool with `OPENPLC_MCP_LIBRARY_ROOTS`; names are checked against the archive manifests and native HMI/device paths. Nonempty native graph construction is still blocked.
 
 ## POU update
 
