@@ -25,6 +25,7 @@ Do not load the entire `docs/` directory by default.
 | Prepare or reproduce the pinned validation environment | [`validation-environment.md`](validation-environment.md) | `environment/validation.json`, `scripts/bootstrap-validation.py` |
 | Check OpenPLC version or project-format compatibility | [`openplc-projects.md`](openplc-projects.md), [`scope.md`](scope.md) | Upstream OpenPLC Editor PRs/releases when revalidating the boundary |
 | Install, run, or inspect the server | [`getting-started.md`](getting-started.md) | `pyproject.toml`, `src/openplc_engineering_mcp/server.py` |
+| Audit native reuse and prepare the native bridge | [`native-first.md`](native-first.md) | [`development-contract.md`](development-contract.md), [`validation-environment.md`](validation-environment.md) |
 | Check the expanded development tool contract or lifecycle tools | [`development-contract.md`](development-contract.md), [`tools.md`](tools.md) | `src/openplc_engineering_mcp/openplc/lifecycle.py`, `src/openplc_engineering_mcp/openplc/workspace.py`, `tests/test_lifecycle.py` |
 | Discover languages, POU capabilities, or LD/FBD vocabulary | [`tools.md`](tools.md#get_supported_languages), [`openplc-projects.md`](openplc-projects.md) | `src/openplc_engineering_mcp/openplc/languages.py`, `tests/test_languages.py` |
 | Navigate references, dependencies, or engineering symbols | [`tools.md`](tools.md#list_symbols), [`scope.md`](scope.md) | `src/openplc_engineering_mcp/openplc/references.py`, `src/openplc_engineering_mcp/openplc/symbols.py`, `tests/test_references.py` |

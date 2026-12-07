@@ -153,7 +153,7 @@ def test_dt_filename_must_match_declared_name(tmp_path: Path) -> None:
     project = make_project(tmp_path)
     write_datatype(project, "Alpha", "TYPE\nBeta : (A, B);\nEND_TYPE\n")
 
-    with pytest.raises(ToolError, match="does not match filename identity"):
+    with pytest.raises(ToolError, match="does not match the expected name"):
         list_datatypes(str(project))
 
 

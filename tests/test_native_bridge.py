@@ -1,0 +1,155 @@
+"""D4 integration checks: real upstream parsers, never substituted engineering rules."""
+
+import json
+from pathlib import Path
+
+import pytest
+from mcp.server.mcpserver.exceptions import ToolError
+
+from openplc_engineering_mcp.openplc import native_bridge
+from openplc_engineering_mcp.openplc.native_bridge import invoke_native
+from openplc_engineering_mcp.openplc.pou_source import serialize_source
+
+ROOT = Path(__file__).resolve().parents[1]
+LANGUAGE_KINDS = [
+    (language, kind)
+    for language in ("st", "il", "ld", "fbd")
+    for kind in ("program", "function-block", "function")
+] + [("python", "function-block"), ("cpp", "function-block")]
+
+
+def test_native_bridge_pins_match_validation_manifest() -> None:
+    pins = json.loads((ROOT / "environment/validation.json").read_text())
+    assert pins["openplc"]["commit"] == native_bridge._PIN
+    assert pins["openplc"]["package_lock_sha256"] == native_bridge._LOCK_SHA
+    assert "v" + pins["node"]["version"] == native_bridge._NODE_VERSION
+    assert pins["strucpp"]["version"] == native_bridge._STRUCPP_VERSION
+
+
+def test_native_bridge_fails_closed_without_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENPLC_MCP_NATIVE_ROOT", raising=False)
+    with pytest.raises(ToolError, match="OPENPLC_MCP_NATIVE_ROOT"):
+        invoke_native("parse_variables", "VAR a : INT; END_VAR")
+
+
+def test_native_bridge_fails_closed_on_wrong_installation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("OPENPLC_MCP_NATIVE_ROOT", str(tmp_path))
+    with pytest.raises(ToolError, match="installation|pinned Node"):
+        invoke_native("parse_variables", "VAR a : INT; END_VAR")
+
+
+def test_native_bridge_rejects_unexpected_parameters() -> None:
+    with pytest.raises(ToolError, match="operation parameters"):
+        invoke_native("parse_variables", "VAR a : INT; END_VAR", protocol="2")
+
+
+def test_native_variable_multi_declaration() -> None:
+    result = invoke_native("parse_variables", "VAR\n    a, b : INT;\nEND_VAR")
+    assert [v["name"] for v in result] == ["a", "b"]
+    assert [v["type"] for v in result] == ["INT", "INT"]
+
+
+def test_native_variable_multiline_and_line_comment() -> None:
+    result = invoke_native("parse_variables", "VAR\n    a,\n    b : INT; // shared\nEND_VAR")
+    assert [v["name"] for v in result] == ["a", "b"]
+    assert [v["documentation"] for v in result] == ["shared", "shared"]
+
+
+def test_native_syntax_error_is_not_a_partial_result() -> None:
+    with pytest.raises(ToolError, match="line"):
+        invoke_native("parse_variables", "VAR\n    a : INT;\n    invalid syntax;\nEND_VAR")
+
+
+@pytest.mark.parametrize(("language", "kind"), LANGUAGE_KINDS)
+def test_native_pou_canonical_roundtrip(language: str, kind: str) -> None:
+    name = "Probe"
+    bodies = {
+        "st": "a := b;",
+        "il": "LD b\nST a",
+        "python": "def block_loop():\n    return None",
+        "cpp": "void loop() {}",
+        "ld": json.dumps({"name": name, "rungs": []}, indent=2),
+        "fbd": json.dumps({"name": name, "rung": {"comment": "", "edges": [], "nodes": []}}, indent=2),
+    }
+    source = serialize_source(
+        kind, name, language, declarations="VAR\n    a, b : INT;\nEND_VAR",
+        body=bodies[language], return_type="INT" if kind == "function" else None,
+        documentation="Native roundtrip",
+    )
+    result = invoke_native("roundtrip_pou", source, language=language, kind=kind)
+    assert result["model"] == result["reparsed"]
+    assert result["serialized"] == source
+    assert result["model"]["name"] == name
+    assert result["model"]["body"]["language"] == language
+    assert [v["name"] for v in result["model"]["interface"]["variables"]] == ["a", "b"]
+
+
+@pytest.mark.parametrize("source", [
+    "TYPE\n  Probe : (Idle, Run) := Idle;\nEND_TYPE",
+    "TYPE\n  Probe : STRUCT\n    a, b : INT;\n  END_STRUCT;\nEND_TYPE",
+    "TYPE\n  Probe : ARRAY [0..9, 1..2] OF INT;\nEND_TYPE",
+])
+def test_native_datatype_roundtrip(source: str) -> None:
+    before = invoke_native("parse_datatype", source, name="Probe")
+    serialized = invoke_native("roundtrip_datatype", source, name="Probe")
+    assert invoke_native("parse_datatype", serialized, name="Probe") == before
+
+
+def test_bridge_only_imports_upstream_and_no_local_grammar() -> None:
+    # Architectural tripwire, not a proof of semantic equivalence.
+    adapter = (ROOT / "src/openplc_engineering_mcp/openplc/native_bridge.cjs").read_text()
+    for function in (
+        "parseVariableDeclarations", "parseDataTypeFromText", "serializeDataTypeToText",
+        "parseTextualPouFromString", "parseHybridPouFromString", "parseGraphicalPouFromString",
+        "serializePouToText",
+    ):
+        assert function in adapter
+    for module in ("variables.py", "datatypes.py"):
+        text = (ROOT / "src/openplc_engineering_mcp/openplc" / module).read_text()
+        assert "\nimport re\n" not in text
+        assert "invoke_native(" in text
+
+
+@pytest.fixture(scope="module")
+def native_graphical_probe() -> dict:
+    import subprocess
+
+    root, node = native_bridge._configuration()
+    result = subprocess.run(
+        [node, str(ROOT / "tests/native_graphical_probe.cjs"), str(root)],
+        cwd=root, env=native_bridge._environment(), capture_output=True,
+        encoding="utf-8", timeout=30, check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def test_native_graphical_factories(native_graphical_probe: dict) -> None:
+    rung = native_graphical_probe["graph"]["rungs"][0]
+    assert len(rung["nodes"]) == 4
+    assert len(rung["edges"]) == 3
+    assert {node["type"] for node in rung["nodes"]} >= {"contact", "coil"}
+    assert [handle["type"] for handle in native_graphical_probe["input"]] == ["source"]
+    assert [handle["type"] for handle in native_graphical_probe["output"]] == ["target"]
+
+
+def test_native_ladder_factory_compiles(
+    native_graphical_probe: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import shutil
+
+    from openplc_engineering_mcp.openplc.compiler import compile_project
+    from openplc_engineering_mcp.openplc.lifecycle import create_project
+
+    if not shutil.which("openplc-cli"):
+        pytest.skip("native compiler required")
+    monkeypatch.setenv("OPENPLC_MCP_WORKSPACE_ROOTS", str(tmp_path))
+    project = Path(create_project("NativeLadderProbe", str(tmp_path), language="ld")["path"])
+    configuration_path = project / "devices/configuration.json"
+    configuration = json.loads(configuration_path.read_text())
+    configuration["deviceBoard"] = "OpenPLC Runtime v4"
+    configuration_path.write_text(json.dumps(configuration))
+    (project / "pous/programs/main.ld").write_text(native_graphical_probe["source"])
+    result = compile_project(str(project))
+    assert result["success"], result

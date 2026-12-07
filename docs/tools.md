@@ -624,3 +624,12 @@ Before adding a new tool:
 6. test MCP contract behavior through the official MCP SDK client;
 7. test domain behavior in the corresponding domain test module;
 8. update this document when the public tool contract changes.
+
+### D4 native parser availability
+
+`list_variables` and `list_datatypes` delegate source parsing to the pinned
+OpenPLC implementation. Dependent symbol/reference/overview operations also
+require native parsing when they encounter declarations or custom types.
+See [native bridge configuration](native-first.md#installation).
+A native parser error is reported as a tool error; no alternate local grammar
+is tried. Result schemas and read-only behavior remain unchanged.

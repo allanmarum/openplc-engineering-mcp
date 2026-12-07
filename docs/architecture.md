@@ -2,6 +2,13 @@
 
 ## Current boundary
 
+D4 uses a native-first integration boundary: the official CLI for supported
+operations and a private Node bridge calling the original pinned OpenPLC
+variable and datatype parsers for source inspection. See
+[native-first architecture and audit](native-first.md). Python retains
+MCP schemas, containment, revision checks and transaction recovery.
+
+
 ```text
 MCP Host / LLM Agent
         |

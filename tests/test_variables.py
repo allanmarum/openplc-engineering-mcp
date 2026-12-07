@@ -589,3 +589,13 @@ END_PROGRAM""",
             "documentation": "output coil",
         },
     ]
+
+
+def test_list_variables_native_multiline_names(tmp_path: Path) -> None:
+    project = make_source_project(
+        tmp_path / "project",
+        "FUNCTION_BLOCK Motor\nVAR\n    a,\n    b : INT;\nEND_VAR\nEND_FUNCTION_BLOCK\n",
+    )
+    assert [(variable["name"], variable["type"]) for variable in list_variables(str(project), "Motor")] == [
+        ("a", "INT"), ("b", "INT"),
+    ]
