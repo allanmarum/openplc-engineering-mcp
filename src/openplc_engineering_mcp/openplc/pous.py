@@ -7,14 +7,14 @@ import re
 import stat
 import tempfile
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 
 from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.compiler import invalidate_diagnostics, project_operation_lock
 from openplc_engineering_mcp.openplc.graphical import DomainGraph, POUEnvelope, parse_pou_envelope
 from openplc_engineering_mcp.openplc.lexical import blank_trivia
-from openplc_engineering_mcp.openplc.pou_source import edit_source
+from openplc_engineering_mcp.openplc.pou_source import build_graph_body, edit_source, split_source
 from openplc_engineering_mcp.openplc.project import is_contained, list_source_files, load_project
 from openplc_engineering_mcp.openplc.recovery import require_recovered
 from openplc_engineering_mcp.openplc.workspace import authorize_pou_project
@@ -329,6 +329,7 @@ def update_pou(
     body_text: str | None = None,
     documentation: str | None = None,
     return_type: str | None = None,
+    graph_spec: dict[str, Any] | None = None,
 ) -> UpdatePouResult:
     """Replace an existing ST source or edit selected native POU fields.
 
@@ -344,8 +345,10 @@ def update_pou(
     if not pou_name.strip():
         raise ToolError("pou_name must not be empty")
     field_edit = any(
-        value is not None for value in (declarations_text, body_text, documentation, return_type)
+        value is not None for value in (declarations_text, body_text, documentation, return_type, graph_spec)
     )
+    if graph_spec is not None and body_text is not None:
+        raise ToolError("Graph specs cannot be combined with body_text")
     if content is not None and field_edit:
         raise ToolError("Specify either complete ST content or domain fields, not both")
     if content is None and not field_edit:
@@ -391,14 +394,23 @@ def update_pou(
             )
 
         if content is None:
-            if target["language"] in ("ld", "fbd") and (
-                body_text is not None or declarations_text is not None
+            graphical = target["language"] in ("ld", "fbd")
+            if graphical and (
+                body_text is not None or (declarations_text is not None and graph_spec is None)
             ):
-                raise ToolError("Graphical body/interface edits require the native graph adapter")
+                raise ToolError("Graphical body/interface edits require graph_spec")
+            if graph_spec is not None and not graphical:
+                raise ToolError("Graph specs require LD or FBD")
             try:
                 current_content = current_raw.decode("utf-8")
             except UnicodeError as exc:
                 raise ToolError("Existing POU source is not valid UTF-8") from exc
+            if graph_spec is not None:
+                envelope = split_source(current_content, target["type"], pou_name, target["language"])
+                declarations = envelope.declarations if declarations_text is None else declarations_text
+                body_text = build_graph_body(
+                    target["type"], pou_name, target["language"], declarations, graph_spec,
+                )
             content = edit_source(
                 current_content, target["type"], pou_name, target["language"],
                 declarations=declarations_text, body=body_text,

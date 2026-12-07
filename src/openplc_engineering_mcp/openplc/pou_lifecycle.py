@@ -7,14 +7,19 @@ import os
 import stat
 import tempfile
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.compiler import invalidate_diagnostics, project_operation_lock
 from openplc_engineering_mcp.openplc.pou_namespace import LibraryPool, check_native_namespace, library_pool
 from openplc_engineering_mcp.openplc.pou_refactor import reference_changes, reidentify_source
-from openplc_engineering_mcp.openplc.pou_source import native_destination, serialize_source, split_source
+from openplc_engineering_mcp.openplc.pou_source import (
+    build_graph_body,
+    native_destination,
+    serialize_source,
+    split_source,
+)
 from openplc_engineering_mcp.openplc.pou_transaction import FileChange, commit_pou_changes
 from openplc_engineering_mcp.openplc.pous import PouContent, PouType, UpdatePouResult, read_pou
 from openplc_engineering_mcp.openplc.project import list_source_files, load_project, recognized_project_files
@@ -122,12 +127,15 @@ def create_pou(
     body_text: str | None = None,
     return_type: str | None = None,
     documentation: str = "",
+    graph_spec: dict[str, Any] | None = None,
 ) -> UpdatePouResult:
     """Create one canonical POU with an explicit non-existence precondition."""
     if expected_absent is not True:
         raise ToolError("Creation requires expected_absent=true")
     if language in {"ld", "fbd"} and body_text is not None:
         raise ToolError("Graphical POUs require a domain graph, not raw body text")
+    if graph_spec is not None and (language not in {"ld", "fbd"} or body_text is not None):
+        raise ToolError("Graph specs require LD or FBD and cannot be combined with body_text")
     folder, extension = native_destination(pou_type, language, pou_name, return_type)
     root = authorize_pou_project(project_path)
     load_project(str(root))
@@ -141,10 +149,12 @@ def create_pou(
             raise ToolError("Canonical native POU directory is missing or unsafe")
         if target.exists() or target.is_symlink():
             raise ToolError(f"POU destination already exists: {target.name}")
+        body = (build_graph_body(pou_type, pou_name, language, declarations_text, graph_spec)
+                if graph_spec is not None else body_text)
         source = serialize_source(
             pou_type, pou_name, language,
             declarations=declarations_text,
-            body=body_text,
+            body=body,
             return_type=return_type,
             documentation=documentation,
         )

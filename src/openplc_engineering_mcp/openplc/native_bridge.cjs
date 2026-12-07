@@ -62,6 +62,11 @@ function main() {
   }
 
   switch (request.operation) {
+    case 'build_graph': {
+      identity(request.name, request.kind, request.language)
+      const variables = request.source.trim() ? declarations(request.source, true) : []
+      return require('./native_graph.cjs').buildGraph(upstream, process.argv[2], request, variables)
+    }
     case 'builtin_catalog': {
       const parseArchive = upstream('./src/backend/shared/library/parse-stlib-archive').parseStlibArchive
       const { BASE_TYPE_NAMES } = upstream('./src/frontend/utils/iec-types-registry')

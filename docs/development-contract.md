@@ -97,7 +97,7 @@ Machine-readable pins live in [`environment/validation.json`](https://github.com
 | Compilation | Native (`openplc-cli compile`) |
 | Upload / runtime lifecycle / debug | Native in CLI; **not yet exposed** as MCP tools |
 | Project create / metadata / clone / package import-export | Native via lifecycle tools |
-| Multilingual mutation (non-ST) | **Partial, unqualified D3 draft**; textual/hybrid creation and field edits, empty graphical creation only |
+| Multilingual mutation (non-ST) | **Partial, unqualified D3 draft**; textual/hybrid creation and field edits, serial LD and acyclic FBD graph-spec authoring subset |
 | Runtime behavioral qualification | **NOT_YET_QUALIFIED** for Feature 02 offline surface |
 
 ## Workspace and mutation boundary (D1 / D2)

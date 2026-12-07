@@ -19,7 +19,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 Operation = Literal[
     "parse_variables", "parse_datatype", "roundtrip_datatype", "roundtrip_pou",
     "pou_identity", "validate_declarations", "serialize_pou", "parse_graphical_body",
-    "builtin_catalog", "library_catalog",
+    "builtin_catalog", "library_catalog", "build_graph",
 ]
 _PIN = "cc4b3bf874628deae0cdf71bc1ac20ec18ee342a"
 _LOCK_SHA = "fb3943fd0d0f2652c281c915421fb0b8ec6c549ca2ad802dca8c405e3f78a823"
@@ -87,6 +87,7 @@ def invoke_native(operation: Operation, source: str, **fields: str) -> Any:
         "parse_graphical_body": {"language"},
         "builtin_catalog": set(),
         "library_catalog": set(),
+        "build_graph": {"name", "kind", "language", "spec"},
     }
     if operation not in expected_fields:
         raise ToolError("Unsupported native bridge operation")
@@ -97,7 +98,7 @@ def invoke_native(operation: Operation, source: str, **fields: str) -> Any:
         raise ToolError("Native OpenPLC bridge request exceeds the size limit")
     root, node = _configuration()
     # Check installation even on a hit. Never cache failure or a mutable object.
-    cacheable = len(request) <= _CACHE_ITEM_LIMIT
+    cacheable = operation != "build_graph" and len(request) <= _CACHE_ITEM_LIMIT
     key = (root, node, request)
     if cacheable:
         with _CACHE_LOCK:

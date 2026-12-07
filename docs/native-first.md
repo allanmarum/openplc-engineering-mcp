@@ -81,10 +81,10 @@ I/O image inspection, not arbitrary source/model navigation.
 | `overview.py` | MCP summary composition | Native project model | Retain result composition; inherit native inspection results. Contract tests. |
 | `pous.py` | POU identity, extension/folder mappings, envelope inspection, revision and atomic writes | `pou-file-extensions.ts`, `pou-text-parser.ts`, POU service | Creation destinations use native mappings; retain discovery, file policy and atomic publication. Test all 14 combinations, exact bytes and invalid identities. |
 | `pou_source.py` | Lossless split, local identity/envelope rules and serializer | `matchPouHeader`, `extractVariablesSection`, `serializePouToText`, signature serializer | Retain exact span preservation and conservative ambiguity rejection until native spans qualify; native serializer roundtrip tested here, not used to rewrite arbitrary formatting. New identities and canonical creation use native validation and serialization. Test CRLF/BOM, untouched sections and malformed envelopes. |
-| `pou_lifecycle.py` | Creation, duplicate/rename/delete, local empty graphical shapes and namespace checks | POU service, native store, `createPouObject` and name-collision actions | Native creation factory and declaration validation; retain workspace and transactional publication. Test no-clobber, name collision and all legal combinations. Nonempty authoring not exposed. |
+| `pou_lifecycle.py` | Creation, duplicate/rename/delete, local empty graphical shapes and namespace checks | POU service, native store, `createPouObject` and name-collision actions | Native creation factory and declaration validation; retain workspace and transactional publication. Test no-clobber, name collision and all legal combinations. Public serial LD and acyclic FBD authoring via graph_spec. |
 | `pou_namespace.py` | Library archive interpretation and namespace collision checks | `parseStlibArchive`, `selectBuildLibraryArchives`, `stlibToSystemLibrary`, `elementNameCollision`, `newGlobalNameCollision` | Later replace archive/engineering rules; retain trusted library pool snapshot and fail-closed checks. Test active/missing libraries, namespace and concurrent changes. |
 | `pou_refactor.py` | Conservative exact-span reference change plans | `findAllReferencesToVariable`, datatype and GVL reference helpers, `searchProject` | Retain absence/proof gate and byte patches; later replace semantic discovery. Upstream reference helpers not proven complete for all languages/graphs. Test incomplete analysis refusal and safe rename/delete. |
-| `graphical.py` | Local POU/JSON extraction and graph normalization | Native POU parser, `flow-schemas.ts`, `buildRungFromSpec`, LD/FBD node builders, `restampFlowBlockVariants`, layout | Native body shape recognition, shared lossless source envelope and local domain projection. Test graphical shape, connected rung and pin signatures; Private connected LD and FBD factory/compile probes; public authoring remains blocked. |
+| `graphical.py` | Local POU/JSON extraction and graph normalization | Native POU parser, `flow-schemas.ts`, `buildRungFromSpec`, LD/FBD node builders, `restampFlowBlockVariants`, layout | Native body shape recognition, shared lossless source envelope and local domain projection. Test graphical shape, connected rung and pin signatures; Private connected LD and FBD factory/compile probes; Public graph-spec authoring now has timer-network compile evidence. |
 | `variables.py` | POU declarations and resource globals | `parseVariableDeclarations`, `classifyType`, declaration generator, `applyVariablesToText` | **Replaced source grammar**; resource globals mapping remains. Exact local envelope isolates declarations from opaque body. Test grouped names, multiline, comments, locations, invalid declarations and all languages. |
 | `datatypes.py` | .dt discovery and STRUCT/ENUM/ARRAY parser | `parseDataTypeFromText`, `serializeDataTypeToText` | **Replaced grammar**; retain containment/discovery and result mapping. Native type aliases unsupported. Test roundtrip, name mismatch, fields/arrays and malformed data. |
 | `lexical.py` | Comment/string-aware token spans | `tokenizeStTriviaLine`, `blankTrivia` in variable-declarations | Shared conservative offset scanner recognizes nested comments and IEC escapes; semantic discovery remains separate. Test nested comments, IEC escapes and Unicode offsets before migration; hybrid bodies not ST. |
@@ -98,9 +98,9 @@ I/O image inspection, not arbitrary source/model navigation.
 | `pou_transaction.py` | Stage, exact revision, rollback, recovery record | No equivalent MCP transaction | Retain. Test partial publication, race and rollback/recovery. |
 | `recovery.py` | Persistent guard and recovery metadata | No equivalent MCP transaction | Retain. Test interrupted recovery and operation blocking. |
 
-Full store integration, full semantic reference resolution, public nonempty
-graphical authoring and runtime/debug are not qualified
-by this PR. No new graphical or online capability is advertised. The
+Full store integration, full semantic reference resolution, arbitrary graphical
+authoring and runtime/debug are not qualified
+by this PR. Limited graph-spec authoring is exposed; no online capability is advertised. The
 upstream serializers may normalize arbitrary formatting; canonical fixture
 roundtrip success does not establish general exact-byte preservation.
 
@@ -122,3 +122,31 @@ The connected FBD probe also loads the exact CLI-created project snapshot
 through the upstream project parser and in-memory store, verifying POU identity,
 tasks and instances without parser warnings. This is development evidence, not
 a replacement for the public shallow inspection and mutation safeguards.
+
+## Domain graph authoring
+
+The existing create_pou and update_pou tools accept an optional graph_spec.
+This is a whole-body replacement, not a node-level patch. The revision,
+workspace and atomic-publication guards remain unchanged.
+
+LD accepts rungs, each with optional comment and elements. A contact or coil
+has kind, variable and optional variant. Contacts/coils bind declared BOOL
+variables. Each serial rung ends in one coil. A block element has kind
+"block", block_type, instance_name and optional pins (pin/variable pairs).
+Native concrete IEC standard FB signatures and native rung construction
+are used. Empty rungs clears the body.
+
+FBD accepts nodes, edges and optional comment. A variable node has id, kind
+("input-variable" or "output-variable") and variable. A block node has id,
+kind "block", block_type and instance_name. An edge has source, source_port,
+target and target_port. Ports are native handle identifiers (for example
+output-variable, input-variable, or TON IN/PT/Q/ET). Empty nodes and edges
+clears the body. Networks must be acyclic with compatible connected inputs
+and a single driver per input. The native node factories and flow schemas
+construct the persisted body.
+
+Both subsets require declared variables and concrete standard FB instances.
+Parallel LD branches, generic or project-defined blocks, in-out pins and
+arbitrary raw graphical JSON remain outside this authoring subset. Existing
+graphs are still inspectable. Compile explicitly for compiler validation.
+The public LD and FBD timer networks have compiled on the development host.

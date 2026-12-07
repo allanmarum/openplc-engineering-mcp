@@ -1,5 +1,7 @@
 """MCP tool registration and stdio server entry point."""
 
+from typing import Any
+
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
@@ -139,17 +141,19 @@ def create_pou(
     body_text: str | None = None,
     return_type: str | None = None,
     documentation: str = "",
+    graph_spec: dict[str, Any] | None = None,
 ) -> UpdatePouResult:
     """Create a native POU without overwriting an existing engineering identity.
 
     Requires expected_absent=true, an authorized workspace root, and a
     configured native library pool. Python
-    and C++ support Function Blocks only. LD/FBD currently accept an empty
-    native body; raw graphical JSON is rejected. Compile separately.
+    and C++ support Function Blocks only. LD/FBD accept empty bodies or a
+    graph_spec describing serial ladder rungs or acyclic FBD connections. Raw
+    graphical JSON is rejected. See get_supported_languages and docs/tools.md. Compile separately.
     """
     return create_pou_source(
         project_path, pou_name, pou_type, language, expected_absent,
-        declarations_text, body_text, return_type, documentation,
+        declarations_text, body_text, return_type, documentation, graph_spec,
     )
 
 
@@ -163,18 +167,19 @@ def update_pou(
     body_text: str | None = None,
     documentation: str | None = None,
     return_type: str | None = None,
+    graph_spec: dict[str, Any] | None = None,
 ) -> UpdatePouResult:
     """Edit a POU using its exact-byte revision and authorized workspace.
 
     Supply domain fields to edit only those fields, or content for complete
     ST replacement. Textual and hybrid bodies are project data and are not
-    executed. Graphical documentation can be edited; graphical body and
-    interface replacement require the native graph adapter. Compile separately.
+    executed. Graphical documentation can be edited; graph_spec replaces the whole supported
+    graphical body and may include new declarations_text. Compile separately.
     """
     return update_pou_source(
         project_path, pou_name, content, expected_content_hash,
         declarations_text=declarations_text, body_text=body_text,
-        documentation=documentation, return_type=return_type,
+        documentation=documentation, return_type=return_type, graph_spec=graph_spec,
     )
 
 

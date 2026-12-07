@@ -444,7 +444,7 @@ def get_supported_languages() -> SupportedLanguagesResult:
             mcp_mutation="partial",
             cli_create="supported",
             compilation_notes="LD rung graphs are transpiled to ST before STruC++.",
-            unsupported_reasons=["D3 draft: creation and field edits only; lifecycle incomplete."],
+            unsupported_reasons=["D4 draft: limited graph-spec authoring; full lifecycle incomplete."],
             evidence=_GRAPHICAL_EVIDENCE,
         ),
         _language(
@@ -462,7 +462,7 @@ def get_supported_languages() -> SupportedLanguagesResult:
             mcp_mutation="partial",
             cli_create="supported",
             compilation_notes="FBD graphs are transpiled to ST before STruC++.",
-            unsupported_reasons=["D3 draft: creation and field edits only; lifecycle incomplete."],
+            unsupported_reasons=["D4 draft: limited graph-spec authoring; full lifecycle incomplete."],
             evidence=_GRAPHICAL_EVIDENCE,
         ),
         _language(

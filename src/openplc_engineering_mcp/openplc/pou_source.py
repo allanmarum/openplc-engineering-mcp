@@ -7,8 +7,10 @@ validated native serialization, never untrusted React Flow data.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
+from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -161,6 +163,25 @@ def _validate_body(body: str, pou_type: str, language: str) -> None:
         keyword = "END_" + _KEYWORDS[pou_type]
         if re.search(rf"\b{keyword}\b", body, re.IGNORECASE):
             raise ToolError("Body contains a keyword ambiguous to the native terminal parser")
+
+
+def build_graph_body(
+    pou_type: str, name: str, language: str, declarations: str, graph_spec: dict[str, Any],
+) -> str:
+    """Build only the explicitly supported domain graph; never accept raw native nodes."""
+    if language not in {"ld", "fbd"}:
+        raise ToolError("Graph specs require LD or FBD")
+    variables = _declarations_text(declarations)
+    try:
+        spec = json.dumps(graph_spec, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ToolError("Graph spec must be JSON data") from exc
+    result = invoke_native("build_graph", variables, name=name, kind=pou_type, language=language, spec=spec)
+    if not isinstance(result, dict) or result.get("name") != name:
+        raise ToolError("Invalid native graph result")
+    body = json.dumps(result, indent=2, ensure_ascii=False)
+    _validate_body(body, pou_type, language)
+    return body
 
 
 def serialize_source(
