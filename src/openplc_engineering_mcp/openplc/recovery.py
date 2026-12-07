@@ -1,4 +1,4 @@
-"""Persistent fail-closed guard for interrupted metadata transactions."""
+"""Persistent fail-closed guard for interrupted engineering transactions."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def recovery_required(root: Path) -> bool:
 def require_recovered(root: Path) -> None:
     if recovery_required(root):
         raise ToolError(
-            f"Project recovery required: inspect {RECOVERY_RECORD} and restore metadata "
+            f"Project recovery required: inspect {RECOVERY_RECORD} and restore the recorded engineering files "
             "before further writes, compilation, clone or export"
         )
 
