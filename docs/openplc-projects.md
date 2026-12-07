@@ -214,7 +214,7 @@ The reported POU language is derived from the current source-file suffix:
 | `.py` | `python` |
 | `.cpp` | `cpp` |
 
-Historical JSON-only POUs are not discovered. POU names are deduplicated globally and results are sorted by POU type, name, and path. On a name collision across POU directories the first recognized occurrence wins, in `functions` → `function-blocks` → `programs` order, and `read_pou()` resolves that same single POU; `update_pou()` instead rejects the collision as ambiguous. Name resolution is case-sensitive. `get_project_structure()` lists every recognized physical file and therefore reports both files of a collision.
+Historical JSON-only POUs are not discovered. POU names are deduplicated globally and results are sorted by POU type, name, and path. On a name collision across POU directories the first recognized occurrence wins, in `functions` → `function-blocks` → `programs` order, and `read_pou()` resolves that same single POU; `update_pou()` instead rejects the collision as ambiguous. Reading is case-sensitive; writes additionally reject case-insensitive collisions. `get_project_structure()` lists every recognized physical file and therefore reports both files of a collision.
 
 ## POU reading
 
@@ -226,22 +226,27 @@ Discovery and reading share the same containment rule: a source file whose resol
 
 An empty POU name, an unknown POU name, or an unreadable selected source is raised as a tool error.
 
+## POU creation (D3 draft)
+
+`create_pou` publishes a new canonical source file only after checking workspace authorization, the absence precondition, known engineering names, symlinks, and the unchanged engineering snapshot. Textual and hybrid bodies are supported; LD/FBD creation currently emits the native empty body shape only. No raw graphical JSON is accepted. Full namespace resolution against the native library pool and nonempty native graph construction are still blocked.
+
 ## POU update
 
-`update_pou()` in `openplc/pous.py` replaces the complete persisted representation of one existing Structured Text POU. The current OpenPLC Editor persists each Program, Function Block, or Function as an individual language-specific file under `pous/`, and saving a POU writes that single file; `project.json` persists `pous: []` and does not duplicate POU source. Replacing the single authoritative file is therefore sufficient when the POU identity is unchanged.
+`update_pou()` in `openplc/pous.py` replaces complete Structured Text source or independently edits native source fields in the D3 draft. The current OpenPLC Editor persists each Program, Function Block, or Function as an individual language-specific file under `pous/`, and saving a POU writes that single file; `project.json` persists `pous: []` and does not duplicate POU source. Replacing the single authoritative file is therefore sufficient when the POU identity is unchanged.
 
 The operation is constrained to keep that replacement safe:
 
 - the POU already exists and is resolved by domain name, never by a caller-supplied path;
 - exactly one recognized current-format source file matches the requested stem;
-- the target language is Structured Text;
+- complete raw-source replacement is ST-only; domain-field editing supports textual and hybrid POUs, with graphical body/interface edits blocked pending the native adapter;
+- the project lies within the authorized workspace roots;
 - the target is an existing regular file inside the project root and is not itself a symlink;
 - the replacement declares the same POU type and exactly the same name, declares a Function return type where applicable, and contains the matching terminal keyword;
 - the caller supplies the exact-byte SHA-256 hash of the version the edit is based on, and a stale version rejects the write.
 
 The envelope checks treat a leading UTF-8 BOM as whitespace before the declaration, mirroring the upstream parser, so BOM-prefixed POUs round-trip through `read_pou()` and `update_pou()` without byte normalization.
 
-The MCP validates this operation boundary only. It does not parse or re-serialize the POU body, does not reproduce OpenPLC's parser/recovery semantics, and does not validate IEC syntax, expressions, types, or references — those remain the OpenPLC compiler's responsibility through `compile_project()` and `get_diagnostics()`.
+The MCP validates this operation boundary only. It does not reproduce OpenPLC's compiler or parser/recovery semantics, and does not validate IEC syntax, expressions, types, or references — those remain the OpenPLC compiler's responsibility through `compile_project()` and `get_diagnostics()`.
 
 Persistence uses a same-directory temporary file plus `os.replace()` so the original POU is never truncated and a failed update leaves the original bytes unchanged. No backup or history files are written.
 

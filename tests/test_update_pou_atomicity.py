@@ -8,6 +8,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from openplc_engineering_mcp.openplc import pous as pous_module
 from openplc_engineering_mcp.openplc.pous import read_pou, update_pou
 
+
 @pytest.fixture(autouse=True)
 def authorize_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENPLC_MCP_WORKSPACE_ROOTS", str(tmp_path))

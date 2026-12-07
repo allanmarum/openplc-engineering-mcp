@@ -70,7 +70,10 @@ from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
 PROJECT = "/absolute/path/to/the/openplc/project"
-server = StdioServerParameters(command="/absolute/path/to/openplc-engineering-mcp")
+server = StdioServerParameters(
+    command="/absolute/path/to/openplc-engineering-mcp",
+    env={"OPENPLC_MCP_WORKSPACE_ROOTS": PROJECT},
+)
 
 async def main() -> None:
     async with stdio_client(server) as (read_stream, write_stream):
@@ -140,7 +143,7 @@ anyio.run(main)
 | `Project path does not exist` / `does not contain project.json` | `project_path` must be a directory with a current-format `project.json`; check [`validate_project`](tools.md#validate_project). |
 | `Unsupported OpenPLC project format` | The project uses a representation outside the current OpenPLC Editor format; see [OpenPLC projects](openplc-projects.md). |
 | `POU changed since it was read` | The persisted bytes changed since `read_pou`; read again and use the new `content_hash`. |
-| `POU language "..." is not supported for update` | Only Structured Text POUs can be replaced; see [`update_pou`](tools.md#update_pou). |
+| `POU language "..." is not supported for update` | Raw-source replacement is ST-only; use supported domain fields for other languages; see [`update_pou`](tools.md#update_pou). |
 | `openplc-cli returned invalid JSON` | The CLI ran but printed non-JSON stdout; its stderr is still stored as diagnostics. |
 | `openplc-cli compilation timed out after ... seconds` | Adjust `OPENPLC_MCP_COMPILE_TIMEOUT_SECONDS` (positive integer) for the server process. |
 | `Could not update POU "...": ...` | Filesystem failure during the atomic replacement; the original bytes were not truncated. |

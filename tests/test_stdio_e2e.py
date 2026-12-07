@@ -31,6 +31,7 @@ async def test_stdio_project_round_trip(tmp_path: Path) -> None:
     pou = tmp_path / "pous" / "programs" / "MAIN.st"
     pou.parent.mkdir(parents=True)
     pou.write_bytes(source.encode("utf-8"))
+    (tmp_path / "pous" / "function-blocks").mkdir()
     replacement = "PROGRAM MAIN\n    (* Updated through stdio: ação *)\nEND_PROGRAM\n"
     arguments = {"project_path": str(tmp_path), "pou_name": "MAIN"}
     server = StdioServerParameters(
@@ -87,6 +88,37 @@ async def test_stdio_project_round_trip(tmp_path: Path) -> None:
                 assert reread.structured_content is not None
                 assert reread.structured_content["content"] == replacement
                 assert reread.structured_content["content_hash"] == new_hash
+
+                created = await session.call_tool(
+                    "create_pou",
+                    {
+                        "project_path": str(tmp_path),
+                        "pou_name": "NewBlock",
+                        "pou_type": "function-block",
+                        "language": "st",
+                        "expected_absent": True,
+                        "declarations_text": "VAR\n    flag : BOOL;\nEND_VAR",
+                        "body_text": "flag := TRUE;",
+                    },
+                )
+                assert not created.is_error, created.content
+                assert created.structured_content is not None
+                edited = await session.call_tool(
+                    "update_pou",
+                    {
+                        "project_path": str(tmp_path),
+                        "pou_name": "NewBlock",
+                        "expected_content_hash": created.structured_content["content_hash"],
+                        "body_text": "flag := FALSE;",
+                    },
+                )
+                assert not edited.is_error, edited.content
+                reread_new = await session.call_tool(
+                    "read_pou", {"project_path": str(tmp_path), "pou_name": "NewBlock"}
+                )
+                assert not reread_new.is_error
+                assert reread_new.structured_content is not None
+                assert reread_new.structured_content["body_text"] == "flag := FALSE;"
 
     # Reaching here also requires both SDK contexts to finish their shutdown paths.
     assert pou.read_bytes() == replacement.encode("utf-8")

@@ -339,7 +339,9 @@ def update_pou(
     """
     if not pou_name.strip():
         raise ToolError("pou_name must not be empty")
-    field_edit = any(value is not None for value in (declarations_text, body_text, documentation, return_type))
+    field_edit = any(
+        value is not None for value in (declarations_text, body_text, documentation, return_type)
+    )
     if content is not None and field_edit:
         raise ToolError("Specify either complete ST content or domain fields, not both")
     if content is None and not field_edit:
@@ -385,7 +387,9 @@ def update_pou(
             )
 
         if content is None:
-            if target["language"] in ("ld", "fbd") and (body_text is not None or declarations_text is not None):
+            if target["language"] in ("ld", "fbd") and (
+                body_text is not None or declarations_text is not None
+            ):
                 raise ToolError("Graphical body/interface edits require the native graph adapter")
             try:
                 current_content = current_raw.decode("utf-8")

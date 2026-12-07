@@ -96,7 +96,7 @@ The implementation is intentionally small and organized by domain responsibility
 | `src/openplc_engineering_mcp/openplc/io.py` | Active device-board and current local physical I/O mapping inspection |
 | `src/openplc_engineering_mcp/openplc/pou_source.py` | Lossless native POU envelope construction and field replacement |
 | `src/openplc_engineering_mcp/openplc/pou_lifecycle.py` | Guarded no-clobber POU creation (D3 draft) |
-| `src/openplc_engineering_mcp/openplc/pous.py` | POU discovery, reading, structured inspection, language mapping, containment checks, name deduplication, and Structured Text updating |
+| `src/openplc_engineering_mcp/openplc/pous.py` | POU discovery, reading, structured inspection, language mapping, containment checks, name deduplication, and guarded POU field updating |
 | `src/openplc_engineering_mcp/openplc/variables.py` | POU variable extraction from current source declarations and resource-level global variable inspection |
 | `src/openplc_engineering_mcp/openplc/datatypes.py` | Project-defined data-type discovery and normalization from current `datatypes/**/*.dt` files |
 | `src/openplc_engineering_mcp/openplc/languages.py` | Language capability matrix and LD/FBD engineering vocabulary |

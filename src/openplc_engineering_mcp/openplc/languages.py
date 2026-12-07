@@ -421,12 +421,12 @@ def get_supported_languages() -> SupportedLanguagesResult:
             editing="supported",
             compilation="supported",
             mcp_inspection="supported",
-            mcp_mutation="unsupported",
+            mcp_mutation="partial",
             cli_create="supported",
             compilation_notes=(
                 "IL bodies are emitted into the ST stream before STruC++ compilation."
             ),
-            unsupported_reasons=["MCP mutation is ST-only (update_pou)."],
+            unsupported_reasons=["D3 draft: POU creation and selected field edits only; full lifecycle is incomplete."],
             evidence=_TEXTUAL_EVIDENCE,
         ),
         _language(
@@ -441,10 +441,10 @@ def get_supported_languages() -> SupportedLanguagesResult:
             editing="supported",
             compilation="supported",
             mcp_inspection="supported",
-            mcp_mutation="unsupported",
+            mcp_mutation="partial",
             cli_create="supported",
             compilation_notes="LD rung graphs are transpiled to ST before STruC++.",
-            unsupported_reasons=["MCP mutation is ST-only (update_pou)."],
+            unsupported_reasons=["D3 draft: POU creation and selected field edits only; full lifecycle is incomplete."],
             evidence=_GRAPHICAL_EVIDENCE,
         ),
         _language(
@@ -459,10 +459,10 @@ def get_supported_languages() -> SupportedLanguagesResult:
             editing="supported",
             compilation="supported",
             mcp_inspection="supported",
-            mcp_mutation="unsupported",
+            mcp_mutation="partial",
             cli_create="supported",
             compilation_notes="FBD graphs are transpiled to ST before STruC++.",
-            unsupported_reasons=["MCP mutation is ST-only (update_pou)."],
+            unsupported_reasons=["D3 draft: POU creation and selected field edits only; full lifecycle is incomplete."],
             evidence=_GRAPHICAL_EVIDENCE,
         ),
         _language(
@@ -477,7 +477,7 @@ def get_supported_languages() -> SupportedLanguagesResult:
             editing="partial",
             compilation="partial",
             mcp_inspection="supported",
-            mcp_mutation="unsupported",
+            mcp_mutation="partial",
             cli_create="unsupported",
             compilation_notes=(
                 "Python FBs lower to an ST stub plus shared-memory bridge on Runtime v4; "
@@ -486,7 +486,7 @@ def get_supported_languages() -> SupportedLanguagesResult:
             unsupported_reasons=[
                 "Not a CLI create language.",
                 "Function-block POU kind only in native UI/constants.",
-                "MCP mutation is ST-only (update_pou).",
+                "D3 draft: POU creation and selected field edits only; full lifecycle is incomplete.",
                 "Dynamic Python references are not semantically resolved by the MCP.",
             ],
             evidence=_HYBRID_EVIDENCE
@@ -507,7 +507,7 @@ def get_supported_languages() -> SupportedLanguagesResult:
             editing="partial",
             compilation="supported",
             mcp_inspection="supported",
-            mcp_mutation="unsupported",
+            mcp_mutation="partial",
             cli_create="unsupported",
             compilation_notes=(
                 "C++ FBs lower to an ST external stub; original source is compiled into "
@@ -516,7 +516,7 @@ def get_supported_languages() -> SupportedLanguagesResult:
             unsupported_reasons=[
                 "Not a CLI create language.",
                 "Function-block POU kind only in native UI/constants.",
-                "MCP mutation is ST-only (update_pou).",
+                "D3 draft: POU creation and selected field edits only; full lifecycle is incomplete.",
                 "Dynamic C++ references are not semantically resolved by the MCP.",
             ],
             evidence=_HYBRID_EVIDENCE
@@ -571,7 +571,7 @@ def get_supported_languages() -> SupportedLanguagesResult:
             "Compilation lowers ST/IL/LD/FBD/Python/C++ toward ST → STruC++; source-language "
             "capability does not imply an independent compiler frontend.",
             "Runtime behavioral qualification is NOT_YET_QUALIFIED for this offline feature.",
-            "MCP mutation remains Structured Text only (update_pou).",
+            "D3 draft adds guarded creation and field edits; full graphical mutation and lifecycle remain incomplete.",
             "SFC is recognized as an upstream identifier but is not a supported current-format "
             "POU body for load, save, MCP inspection, or real compilation.",
         ],
