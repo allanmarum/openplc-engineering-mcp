@@ -40,7 +40,7 @@ All project-inspection tools target the **current OpenPLC Editor project format 
 
 ## `get_project_overview`
 
-Input: `project_path: str` (required).
+Input: `project_path: str` (required), `native_model: bool = false` (optional).
 
 Returns a concise engineering navigation map:
 
@@ -64,6 +64,8 @@ All fields are present. POUs are grouped names from `list_pous`, including its g
 The operation composes existing domain readers and propagates their `ToolError` failures; malformed inspected data fails the call rather than yielding a partial overview. It returns no POU source, variable declarations, data-type definitions, complete mappings, diagnostics, or arbitrary file content. Readers may parse detailed data internally to produce these summaries. Reads are sequential, not an atomic project snapshot.
 
 The agent can use POU names with `read_pou` and `list_variables`, then request `list_datatypes`, `list_global_variables`, `get_execution_configuration`, or `get_io_configuration` for relevant details. Subsequent `update_pou` and `compile_project` calls remain explicit agent decisions. The overview performs no writes or compilation and keeps no active project or cache.
+
+With `native_model=true`, the overview uses the pinned Editor parser and in-memory store instead of the shallow reader composition. It rejects incomplete models and changed or oversized snapshots, includes recognized HMI artifacts, and does not write or compile the project. See [native model inspection](native-first.md#native-model-inspection).
 
 ## `get_project_structure`
 
@@ -419,7 +421,8 @@ Input:
 - `symbol_name: str` — simple or dotted qualified name (for example `Plant.SharedFlag`);
 - `symbol_kind: str | None` — optional disambiguator when names collide;
 - `direction: str` — `incoming` (default), `outgoing`, or `both`;
-- `pou_name: str | None` — required for `outgoing`/`both`.
+- `pou_name: str | None` — required for `outgoing`/`both`;
+- `native_evidence: bool = false` — optionally add independent whole-project native evidence.
 
 Direction semantics:
 
@@ -440,6 +443,8 @@ Returns:
 Coordinates: `line` and `column` are **1-based against `read_pou().body_text`** (the extracted body region after declarations), not the full persisted file. Graphical sites use stable `node_id` / `rung_id` instead of line/column.
 
 Analysis is comment- and string-aware for textual bodies and walks native LD/FBD domain graphs for graphical bodies. IEC identifier matching is case-insensitive. ST/IL assignment analysis distinguishes reads, writes, calls, named parameter associations, and multiline statements conservatively. LD contacts are reads; coils and FBD output/in-out variable nodes are writes; FBD input-variable nodes are reads; connector/continuation labels are not treated as engineering symbols. Ambiguous project names require `symbol_kind` for a resolved target. Local shadowing, unrelated qualified member names, unqualified access to GVL members, and identifier occurrences without a matching engineering role remain unresolved. Graphical variable bindings apply the same scope and identity checks as textual bindings. Python/C++ dynamic references are `unsupported`/`unresolved`, never proven complete. Unreadable or malformed POUs are listed in `limitations` rather than omitted silently.
+
+When requested, `native_evidence` contains native Editor search candidates, data-type/GVL impact and STruC++ analysis for self-contained ST sources. Native AST locations are 1-based in persisted files (not body-relative). This evidence is independently scoped to the entire native snapshot and does not change conservative reference or mutation proof semantics. Analysis errors suppress AST references; unsupported configurations are explicit. See [native model inspection](native-first.md#native-model-inspection).
 
 ## `get_dependencies`
 
@@ -468,6 +473,7 @@ Returns symbol-name matches (`kind`, `name`, `qualified_name`, `detail`) plus co
 Input:
 
 - `project_path: str`
+- `native_model: bool = false`
 
 Returns a successful shallow validation result plus the metadata revision required by `update_project_metadata`: SHA-256 of exact `project.json` bytes for PLC projects; for libraries with a manifest, a length-framed SHA-256 of both metadata files.
 
@@ -483,7 +489,7 @@ Returns a successful shallow validation result plus the metadata revision requir
 
 Unrecoverable local precondition failures are MCP tool errors rather than `{ "valid": false }` results.
 
-The tool intentionally validates only the minimum metadata needed by the MCP. Current supported project types are `plc-project` and `plc-library`; historical project type aliases are unsupported. The tool does not perform compiler-level or runtime-level validation.
+By default the tool intentionally validates only the minimum metadata needed by the MCP. Native-model mode loads a bounded native snapshot; parser warnings yield `valid: false` and unsupported artifacts or unsafe filesystem states yield tool errors. The revision remains the metadata hash, not a whole-project hash. Current supported project types are `plc-project` and `plc-library`; historical project type aliases are unsupported. The tool does not perform compiler-level or runtime-level validation.
 
 ## `compile_project`
 

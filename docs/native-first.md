@@ -150,3 +150,50 @@ Parallel LD branches, generic or project-defined blocks, in-out pins and
 arbitrary raw graphical JSON remain outside this authoring subset. Existing
 graphs are still inspectable. Compile explicitly for compiler validation.
 The public LD and FBD timer networks have compiled on the development host.
+
+
+## Native model inspection
+
+D4 offers opt-in native model inspection through the existing 27 tools.
+Use native_model=true with get_project_overview or validate_project, and
+native_evidence=true with find_references. The bridge passes a bounded
+read-only snapshot of current-format files to parseRawProjectFiles and the
+native createOpenPLCStore. Legacy embedded files, duplicate POU identities,
+symlinks, and changed snapshots fail closed. Native parser warnings and
+silent changes to persisted POU bodies are not accepted as a valid model.
+The default shallow contracts remain unchanged.
+
+Native reference evidence includes literal Editor project search candidates,
+the Editor's data-type and GVL impact functions, and, for self-contained
+ST sources without external globals, GVLs or optional libraries, STruC++
+analyze and collectReferences. The latter runs analysis only, without
+code generation or PLC execution. It reports AST references and native
+resolved types, with locations mapped to the original source files.
+Analysis errors suppress AST reference evidence; mixed-language or unsupported
+project models report an explicit unsupported status. The native evidence is
+whole-project and separate from the existing conservative directional
+reference index. Neither search matches nor a successful native analysis
+alone prove a unique binding of every same-named variable. No reference
+rewrite or deletion is authorized by this optional evidence.
+
+The snapshot is limited to 3 MiB of recognized files and the bridge's 8 MiB
+request bound. This is not an atomic multi-process filesystem snapshot.
+Native search and analysis evidence are capped at 250 returned entries per
+collection. Full mixed-language semantic resolution and online operations
+are not claimed.
+
+### Simulator and debugger development evidence
+
+At the pinned Editor revision, the upstream CLI simulate and debug-policy
+unit suites and simulator-debug-session and wasm-simulator-debug suites
+passed locally (4 suites, 41 tests). This qualifies the tested upstream
+components, not an installed MCP online interface or physical PLC runtime.
+The existing compile-only baseline and 27-tool scope remain unchanged.
+
+A local, isolated CLI-created ST project was also built and executed with
+the actual simulator. The native toolchain compiled 25 files, linked and
+loaded simulator.wasm, started execution, and returned success on SIGINT.
+Reproduce this opt-in start/stop check with the pinned installed CLI on
+PATH and OPENPLC_MCP_QUALIFY_SIMULATOR=1 uv run pytest
+tests/test_native_simulation.py. The test uses a disposable project and
+user-data directory; it does not upload, attach to, or control a PLC.

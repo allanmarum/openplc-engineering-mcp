@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -52,6 +52,7 @@ class FindReferencesResult(TypedDict):
     references: list[ReferenceSite]
     completeness: Completeness
     limitations: list[str]
+    native_evidence: NotRequired[dict[str, Any]]
 
 
 class DependencyEdge(TypedDict):
@@ -722,6 +723,7 @@ def find_references(
     symbol_kind: str | None = None,
     direction: str = "incoming",
     pou_name: str | None = None,
+    native_evidence: bool = False,
 ) -> FindReferencesResult:
     """Find references to a project symbol with explicit resolution status.
 
@@ -870,7 +872,7 @@ def find_references(
     target_kind_out = symbol_kind or (candidates[0] if len(candidates) == 1 else "unknown")
     display_name = target_canonical if target_resolution == "resolved" else target_case
 
-    return {
+    result: FindReferencesResult = {
         "target": {
             "name": display_name,
             "kind": target_kind_out,
@@ -882,6 +884,18 @@ def find_references(
         "completeness": "partial",
         "limitations": limitations,
     }
+
+    if native_evidence:
+        from openplc_engineering_mcp.openplc.native_project import inspect_native_project
+
+        native = inspect_native_project(project_path, query=display_name, kind=target_kind_out)
+        if native["warnings"]:
+            raise ToolError("Native project model is incomplete: " + "; ".join(native["warnings"]))
+        result["native_evidence"] = native["evidence"]
+        limitations.append(
+            "Native evidence is whole-project search and structural impact, not compiler binding proof."
+        )
+    return result
 
 
 _PROVEN_DEP_KINDS = frozenset(

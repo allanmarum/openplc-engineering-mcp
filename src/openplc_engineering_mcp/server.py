@@ -77,9 +77,9 @@ _LOCAL_WRITE = ToolAnnotations(read_only_hint=False, open_world_hint=False)
 
 
 @mcp.tool(annotations=_READ_ONLY)
-def get_project_overview(project_path: str) -> ProjectOverview:
-    """Return a concise engineering-oriented project overview for navigation and further inspection."""
-    return inspect_project_overview(project_path)
+def get_project_overview(project_path: str, native_model: bool = False) -> ProjectOverview:
+    """Return engineering navigation; native_model=True loads a strict Editor-model snapshot."""
+    return inspect_project_overview(project_path, native_model=native_model)
 
 
 @mcp.tool(annotations=_READ_ONLY)
@@ -254,6 +254,7 @@ def find_references(
     symbol_kind: str | None = None,
     direction: str = "incoming",
     pou_name: str | None = None,
+    native_evidence: bool = False,
 ) -> FindReferencesResult:
     """Find incoming or outgoing references to a project symbol with resolution status.
 
@@ -262,6 +263,8 @@ def find_references(
     symbol. direction=both lists each site once across the project. line/column
     are 1-based against read_pou body_text. Uncertainty is scoped to the queried
     symbol; Python/C++ dynamic references are unsupported rather than proven.
+    native_evidence=True adds whole-project Editor search, structural impacts and
+    ST-only compiler analysis evidence without promoting candidates to proven bindings.
     """
     return inspect_find_references(
         project_path,
@@ -269,6 +272,7 @@ def find_references(
         symbol_kind=symbol_kind,
         direction=direction,
         pou_name=pou_name,
+        native_evidence=native_evidence,
     )
 
 
@@ -294,9 +298,9 @@ def search_symbols(
 
 
 @mcp.tool(annotations=_READ_ONLY)
-def validate_project(project_path: str) -> ProjectValidation:
-    """Confirm a directory meets the MCP's shallow OpenPLC project preconditions."""
-    return inspect_project(project_path)
+def validate_project(project_path: str, native_model: bool = False) -> ProjectValidation:
+    """Check shallow preconditions, or use native_model=True for strict Editor-model validation."""
+    return inspect_project(project_path, native_model=native_model)
 
 
 @mcp.tool(annotations=_LOCAL_WRITE)
