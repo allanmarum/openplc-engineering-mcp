@@ -17,6 +17,7 @@ from typing import Any
 from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.execution import get_execution_configuration
+from openplc_engineering_mcp.openplc.lexical import blank_trivia
 from openplc_engineering_mcp.openplc.pou_namespace import parse_json_object
 from openplc_engineering_mcp.openplc.pou_source import split_source, validate_identity
 from openplc_engineering_mcp.openplc.pous import PouContent, PouInfo, list_pous, read_pou
@@ -49,55 +50,11 @@ def _replace(text: str, spans: set[Span], value: str) -> str:
 
 
 def _strict_code(text: str, path: str) -> str:
-    """Mask IEC comments and strings without losing offsets.
-
-    Nested comments, doubled quotes and IEC dollar escapes are recognized.
-    Reject incomplete trivia rather than interpreting its contents as code.
-    Only used for IEC source, never for native host-language bodies.
-    """
-    result = list(text)
-    cursor = 0
-    while cursor < len(text):
-        start = cursor
-        if text.startswith("(*", cursor):
-            cursor += 2
-            depth = 1
-            while cursor < len(text) and depth:
-                if text.startswith("(*", cursor):
-                    depth += 1
-                    cursor += 2
-                elif text.startswith("*)", cursor):
-                    depth -= 1
-                    cursor += 2
-                else:
-                    cursor += 1
-            if depth:
-                raise _block(path, "unterminated IEC comment")
-        elif text.startswith("//", cursor):
-            end = text.find("\n", cursor)
-            cursor = len(text) if end < 0 else end
-        elif text[cursor] in ("'", '"'):
-            quote = text[cursor]
-            cursor += 1
-            while cursor < len(text):
-                if text[cursor] == "$" or text.startswith(quote * 2, cursor):
-                    cursor += 2
-                elif text[cursor] == quote:
-                    cursor += 1
-                    break
-                else:
-                    cursor += 1
-            else:
-                raise _block(path, "unterminated IEC string")
-            if cursor > len(text):
-                raise _block(path, "unterminated IEC string escape")
-        else:
-            cursor += 1
-            continue
-        for index in range(start, cursor):
-            if text[index] not in "\r\n":
-                result[index] = " "
-    return "".join(result)
+    """Refuse incomplete trivia before making exact-offset reference edits."""
+    try:
+        return blank_trivia(text, strict=True)
+    except ValueError as exc:
+        raise _block(path, str(exc)) from exc
 
 
 def _json_strings(value: Any, path: JsonPath = ()) -> Iterator[tuple[JsonPath, bool, str]]:

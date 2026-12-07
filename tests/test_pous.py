@@ -1002,3 +1002,11 @@ def test_canonical_editor_serialized_pou_round_trips(tmp_path: Path) -> None:
 
     assert updated["content_hash"] == sha256_token(replacement.encode("utf-8"))
     assert target.read_bytes() == replacement.encode("utf-8")
+
+
+def test_update_rejects_terminal_inside_comment(tmp_path: Path) -> None:
+    project = make_update_project(tmp_path / "project")
+    before = file_snapshot(project)
+    with pytest.raises(ToolError, match="missing END_PROGRAM"):
+        update_pou(str(project), "MAIN", "PROGRAM MAIN\n(* END_PROGRAM *)\n", current_hash(project, "MAIN"))
+    assert_tree_unchanged(project, before)

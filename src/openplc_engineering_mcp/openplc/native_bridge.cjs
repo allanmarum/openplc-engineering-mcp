@@ -27,13 +27,108 @@ function main() {
   if (request.protocol !== 1 || typeof request.source !== 'string') {
     throw new Error('Invalid native bridge request')
   }
+  function declarations(source, validate = false) {
+    const parser = load('variable-declarations')
+    const result = parser.parseVariableDeclarations(source, validate ? parser.ELEMENTARY_TYPE_CONTEXT : {})
+    if (result.errors.length) {
+      throw new Error(result.errors.map(e => `line ${e.line}: ${e.message}`).join('; '))
+    }
+    if (validate) {
+      const validation = upstream('./src/frontend/store/slices/project/validation/variables')
+        .validateVariableSet(result.variables)
+      if (!validation.ok) throw new Error(validation.errors.map(e => e.message).join('; '))
+    }
+    return result.variables
+  }
+
+  function identity(name, kind, language) {
+    const [legal, reason] = upstream('./src/frontend/utils/keywords').isLegalIdentifier(name)
+    if (!legal) throw new Error(`Invalid POU name: ${name} ${reason}`)
+    const extensions = load('pou-file-extensions')
+    return { folder: extensions.getFolderFromPouType(kind), extension: extensions.getExtensionFromLanguage(language) }
+  }
+
+  function libraryCatalog(archive) {
+    const library = upstream('./src/frontend/utils/stlib-to-system-library').stlibToSystemLibrary(archive)
+    const resolvePins = load('function-block-pins').resolveFunctionBlockPins
+    return library.pous.map(pou => ({
+      name: pou.name,
+      kind: pou.type,
+      library: library.name,
+      pins: (pou.type === 'function-block'
+        ? resolvePins(pou.name, [], [archive.manifest])
+        : pou.variables).map(pin => ({ name: pin.name, class: pin.class, type: pin.type.value })),
+    }))
+  }
+
   switch (request.operation) {
-    case 'parse_variables': {
-      const result = load('variable-declarations').parseVariableDeclarations(request.source)
-      if (result.errors.length) {
-        throw new Error(result.errors.map(e => `line ${e.line}: ${e.message}`).join('; '))
+    case 'builtin_catalog': {
+      const parseArchive = upstream('./src/backend/shared/library/parse-stlib-archive').parseStlibArchive
+      const { BASE_TYPE_NAMES } = upstream('./src/frontend/utils/iec-types-registry')
+      const { builtinFunctions } = upstream('./src/frontend/utils/keywords')
+      const directory = path.join(process.argv[2], 'node_modules', 'strucpp', 'libs')
+      const functions = Object.create(null)
+      const function_blocks = Object.create(null)
+      for (const file of fs.readdirSync(directory).sort()) {
+        if (!file.endsWith('.stlib')) continue
+        const archive = parseArchive(fs.readFileSync(path.join(directory, file), 'utf8'))
+        if (!archive.manifest.isBuiltin) continue
+        for (const pou of libraryCatalog(archive)) {
+          const index = pou.kind === 'function-block' ? function_blocks : functions
+          if (!Object.hasOwn(index, pou.name)) index[pou.name] = []
+          index[pou.name].push({ library: pou.library, pins: pou.pins })
+        }
       }
-      return result.variables.map(v => ({
+      for (const name of builtinFunctions) {
+        if (!Object.hasOwn(function_blocks, name) && !Object.hasOwn(functions, name)) functions[name] = []
+      }
+      return { elementary_types: BASE_TYPE_NAMES, functions, function_blocks }
+    }
+    case 'library_catalog': {
+      const archive = upstream('./src/backend/shared/library/parse-stlib-archive').parseStlibArchive(request.source)
+      return { name: archive.manifest.name, version: archive.manifest.version, pous: libraryCatalog(archive) }
+    }
+    case 'pou_identity':
+      return identity(request.source, request.kind, request.language)
+    case 'validate_declarations':
+      declarations(request.source, true)
+      return true
+    case 'serialize_pou': {
+      const { name, kind, language, return_type, documentation, body } = request
+      identity(name, kind, language)
+      const native = upstream('./src/frontend/store/slices/shared/utils')
+        .createPouObject({ type: kind, name, language })
+      const variables = request.source.trim() ? declarations(request.source, true) : []
+      const model = {
+        name, pouType: kind,
+        interface: { variables, ...(kind === 'function' ? { returnType: return_type } : {}) },
+        documentation,
+        variablesText: request.source,
+        body: native.data.body,
+      }
+      if (['ld', 'fbd'].includes(language)) {
+        if (body !== '') {
+          const graph = JSON.parse(body)
+          if (!load('pou-text-parser').isGraphicalBodyShape(graph, language)) {
+            throw new Error('Invalid native graphical body shape')
+          }
+          model.body.value = graph
+        }
+      } else {
+        model.body.value = body
+      }
+      return load('pou-text-serializer').serializePouToText(model)
+    }
+    case 'parse_graphical_body': {
+      const graph = JSON.parse(request.source)
+      if (!['ld', 'fbd'].includes(request.language)
+          || !load('pou-text-parser').isGraphicalBodyShape(graph, request.language)) {
+        throw new Error('Invalid native graphical body shape')
+      }
+      return graph
+    }
+    case 'parse_variables': {
+      return declarations(request.source).map(v => ({
         name: v.name,
         class: v.class,
         type: v.type.value,

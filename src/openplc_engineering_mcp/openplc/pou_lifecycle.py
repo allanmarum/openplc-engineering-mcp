@@ -14,7 +14,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from openplc_engineering_mcp.openplc.compiler import invalidate_diagnostics, project_operation_lock
 from openplc_engineering_mcp.openplc.pou_namespace import LibraryPool, check_native_namespace, library_pool
 from openplc_engineering_mcp.openplc.pou_refactor import reference_changes, reidentify_source
-from openplc_engineering_mcp.openplc.pou_source import serialize_source, split_source, validate_identity
+from openplc_engineering_mcp.openplc.pou_source import native_destination, serialize_source, split_source
 from openplc_engineering_mcp.openplc.pou_transaction import FileChange, commit_pou_changes
 from openplc_engineering_mcp.openplc.pous import PouContent, PouType, UpdatePouResult, read_pou
 from openplc_engineering_mcp.openplc.project import list_source_files, load_project, recognized_project_files
@@ -80,22 +80,6 @@ def _reject_name_collision(root: Path, name: str, snapshot: dict[str, bytes], po
             raise ToolError(f'Engineering name already exists: "{name}" (GVL backing type)')
 
 
-def _initial_body(name: str, language: str, body_text: str | None) -> str:
-    if language not in {"ld", "fbd"}:
-        return body_text or ""
-    if body_text is not None:
-        raise ToolError("Graphical POUs require a domain graph, not raw body text")
-    # Exact empty shape of the pinned createPouObject factory (D2 baseline).
-    # Nonempty domain graphs require the native node factories and signature
-    # resolver. Do not accept client-supplied React Flow JSON here.
-    body = (
-        {"name": name, "rungs": []}
-        if language == "ld"
-        else {"name": name, "rung": {"comment": "", "edges": [], "nodes": []}}
-    )
-    return json.dumps(body, indent=2)
-
-
 def _publish_new(
     root: Path, target: Path, replacement: bytes, snapshot: dict[str, bytes], pool: LibraryPool
 ) -> None:
@@ -142,7 +126,9 @@ def create_pou(
     """Create one canonical POU with an explicit non-existence precondition."""
     if expected_absent is not True:
         raise ToolError("Creation requires expected_absent=true")
-    extension = validate_identity(pou_type, language, pou_name, return_type)
+    if language in {"ld", "fbd"} and body_text is not None:
+        raise ToolError("Graphical POUs require a domain graph, not raw body text")
+    folder, extension = native_destination(pou_type, language, pou_name, return_type)
     root = authorize_pou_project(project_path)
     load_project(str(root))
     with project_operation_lock(root):
@@ -150,7 +136,7 @@ def create_pou(
         snapshot = _namespace_snapshot(root)
         pool = library_pool()
         _reject_name_collision(root, pou_name, snapshot, pool)
-        target = root / "pous" / _FOLDERS[pou_type] / (pou_name + extension)
+        target = root / "pous" / folder / (pou_name + extension)
         if not target.parent.is_dir() or target.parent.resolve(strict=True) != target.parent:
             raise ToolError("Canonical native POU directory is missing or unsafe")
         if target.exists() or target.is_symlink():
@@ -158,7 +144,7 @@ def create_pou(
         source = serialize_source(
             pou_type, pou_name, language,
             declarations=declarations_text,
-            body=_initial_body(pou_name, language, body_text),
+            body=body_text,
             return_type=return_type,
             documentation=documentation,
         )
@@ -214,9 +200,9 @@ def _new_destination(
     if expected_absent is not True:
         raise ToolError("New POU identity requires expected_absent=true")
     envelope = split_source(target["content"], target["type"], target["name"], target["language"])
-    extension = validate_identity(target["type"], target["language"], new_name, envelope.return_type)
+    folder, extension = native_destination(target["type"], target["language"], new_name, envelope.return_type)
     _reject_name_collision(root, new_name, snapshot, pool)
-    destination = root / "pous" / _FOLDERS[target["type"]] / (new_name + extension)
+    destination = root / "pous" / folder / (new_name + extension)
     if not destination.parent.is_dir() or destination.parent.resolve(strict=True) != destination.parent:
         raise ToolError("Canonical native POU directory is missing or unsafe")
     if destination.exists() or destination.is_symlink():

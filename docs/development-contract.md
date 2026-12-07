@@ -1,6 +1,6 @@
 # Expanded development contract
 
-Contract series: **D1**, established on **2026-11-17**. Maintenance revision: **D4 (draft, first native-first increment)** — declaration parser reuse; no OpenPLC pin change. D3 remains the incomplete POU lifecycle predecessor. D2 remains the predecessor, not replaced as a qualified release.
+Contract series: **D1**, established on **2026-11-17**. Maintenance revision: **D4 (draft, second native-first increment)** — native parsing, POU creation and built-in catalog reuse; no OpenPLC pin change. D3 remains the incomplete POU lifecycle predecessor. D2 remains the predecessor, not replaced as a qualified release.
 
 This is the **development** contract for the expanded OpenPLC Engineering MCP series. It is not a qualified release announcement and does not replace or mutate [release contract revision 1](release-contract.md). Revision 1 and its research-release evidence remain frozen in version control under their original source revision.
 
@@ -62,7 +62,7 @@ remain local responsibilities.
 D4 replaces the local variable declaration and datatype parsers with direct
 calls to the pinned upstream source through a private, versioned JSON/stdin
 bridge. It adds no public tools and retains D3 mutation and scope boundaries.
-Native parser errors are not replaced with fallback results. See the
+Native parser errors are not replaced with fallback results. Canonical POU creation, new identifiers, structured declarations, graphical body shape checks and bundled signatures also use upstream implementations. See the
 [installation, audit and limitations](native-first.md). D4 is not a
 qualification of the incomplete D3 graphical/reference features.
 
@@ -92,7 +92,7 @@ Machine-readable pins live in [`environment/validation.json`](https://github.com
 | Variable declarations and named GVLs | Named GVLs via `list_symbols`; resource globals via `list_global_variables` |
 | Custom types (`.dt`) | Native |
 | Tasks and Program Instances | Native |
-| Built-in/optional library references | Names via `list_symbols`; full `.stlib` signatures not installed in MCP |
+| Built-in/optional library references | Native built-in names and available bundled signatures via `list_symbols`; optional libraries remain partial |
 | Device and I/O configuration | Native |
 | Compilation | Native (`openplc-cli compile`) |
 | Upload / runtime lifecycle / debug | Native in CLI; **not yet exposed** as MCP tools |

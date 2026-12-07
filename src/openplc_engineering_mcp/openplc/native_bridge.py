@@ -9,18 +9,29 @@ import json
 import os
 import shutil
 import subprocess
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-Operation = Literal["parse_variables", "parse_datatype", "roundtrip_datatype", "roundtrip_pou"]
+Operation = Literal[
+    "parse_variables", "parse_datatype", "roundtrip_datatype", "roundtrip_pou",
+    "pou_identity", "validate_declarations", "serialize_pou", "parse_graphical_body",
+    "builtin_catalog", "library_catalog",
+]
 _PIN = "cc4b3bf874628deae0cdf71bc1ac20ec18ee342a"
 _LOCK_SHA = "fb3943fd0d0f2652c281c915421fb0b8ec6c549ca2ad802dca8c405e3f78a823"
 _NODE_VERSION = "v22.23.5"
 _STRUCPP_VERSION = "0.8.1"
 _MAX_REQUEST = 8 * 1024 * 1024
 _TIMEOUT = 30
+_CACHE_ENTRIES = 128
+_CACHE_ITEM_LIMIT = 64 * 1024
+_CACHE_LOCK = threading.Lock()
+# Immutable serialized results: callers cannot mutate a cached model.
+_CACHE: OrderedDict[tuple[Path, str, str], str] = OrderedDict()
 
 
 def _environment() -> dict[str, str]:
@@ -70,6 +81,12 @@ def invoke_native(operation: Operation, source: str, **fields: str) -> Any:
         "parse_datatype": {"name"},
         "roundtrip_datatype": {"name"},
         "roundtrip_pou": {"language", "kind"},
+        "pou_identity": {"language", "kind"},
+        "validate_declarations": set(),
+        "serialize_pou": {"name", "kind", "language", "return_type", "documentation", "body"},
+        "parse_graphical_body": {"language"},
+        "builtin_catalog": set(),
+        "library_catalog": set(),
     }
     if operation not in expected_fields:
         raise ToolError("Unsupported native bridge operation")
@@ -79,6 +96,14 @@ def invoke_native(operation: Operation, source: str, **fields: str) -> Any:
     if len(request.encode("utf-8")) > _MAX_REQUEST:
         raise ToolError("Native OpenPLC bridge request exceeds the size limit")
     root, node = _configuration()
+    # Check installation even on a hit. Never cache failure or a mutable object.
+    cacheable = len(request) <= _CACHE_ITEM_LIMIT
+    key = (root, node, request)
+    if cacheable:
+        with _CACHE_LOCK:
+            if key in _CACHE:
+                _CACHE.move_to_end(key)
+                return json.loads(_CACHE[key])
     script = Path(__file__).with_name("native_bridge.cjs")
     # Ignore ambient Node injection and ts-node overrides.
     env = _environment()
@@ -96,4 +121,13 @@ def invoke_native(operation: Operation, source: str, **fields: str) -> Any:
         raise ToolError(response["error"])
     if completed.returncode or response.get("ok") is not True or "result" not in response:
         raise ToolError("Native OpenPLC bridge failed")
-    return response["result"]
+    result = response["result"]
+    if cacheable:
+        serialized = json.dumps(result)
+        if len(serialized) <= _CACHE_ITEM_LIMIT:
+            with _CACHE_LOCK:
+                _CACHE[key] = serialized
+                _CACHE.move_to_end(key)
+                while len(_CACHE) > _CACHE_ENTRIES:
+                    _CACHE.popitem(last=False)
+    return result

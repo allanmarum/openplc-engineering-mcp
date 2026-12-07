@@ -1,4 +1,4 @@
-# D4: Native-first architecture (first increment)
+# D4: Native-first architecture (second increment)
 
 Status: **development draft**, not a qualified release. The pinned OpenPLC
 Editor 4.4.0, STruC++ 0.8.1 and Runtime v4 target are unchanged. The public
@@ -19,9 +19,14 @@ MCP client -> Python MCP server -> official OpenPLC CLI (create/compile)
                                -> workspace/revision/transaction policy
 ```
 
-The bridge currently delegates variable and datatype parsing to
-`parseVariableDeclarations` and `parseDataTypeFromText`. It also exposes
-private POU/datatype round-trip operations for compatibility evidence.
+The bridge delegates variable and datatype parsing to
+`parseVariableDeclarations` and `parseDataTypeFromText`. New POU identities,
+file destinations, empty bodies, serialization and structured declarations
+use the native identifier validator, extension mapping, factory, serializer
+and variable-set validator. Graphical body recognition uses the native shape
+predicate; domain projection remains local. Built-in symbols and signatures
+use the pinned registry, keyword table and native archive/pin resolvers.
+Private round-trip operations provide compatibility evidence.
 These are not new MCP tools. Native errors propagate instead of silently
 falling back to another grammar. The public variable and datatype result
 shapes are mapped from the native model; the datatype filename mismatch
@@ -74,17 +79,17 @@ I/O image inspection, not arbitrary source/model navigation.
 | `compiler.py` | Compile, diagnostics, project lock | `cli/commands/build.ts` | Retain CLI orchestration; do not transpile locally. Test native compile and lock/diagnostics. |
 | `project.py` | Recognized file scanning, metadata, project type, containment and hash | `backend/editor/services/project-service`, `parseProjectFiles`, `cli/project/load.ts`, store | Later native project reader; retain exact byte and path checks; native project store not qualified. Test malformed, symlink and metadata revisions. |
 | `overview.py` | MCP summary composition | Native project model | Retain result composition; inherit native inspection results. Contract tests. |
-| `pous.py` | POU identity, extension/folder mappings, envelope inspection, revision and atomic writes | `pou-file-extensions.ts`, `pou-text-parser.ts`, POU service | Later replace mapping/engineering interpretation, retain file policy and atomic publication. Test all 14 combinations, exact bytes and invalid identities. |
-| `pou_source.py` | Lossless split, local identity/envelope rules and serializer | `matchPouHeader`, `extractVariablesSection`, `serializePouToText`, signature serializer | Retain exact span preservation and conservative ambiguity rejection until native spans qualify; native serializer roundtrip tested here, not used to rewrite arbitrary formatting. Later replace identity/creation semantics. Test CRLF/BOM, untouched sections and malformed envelopes. |
-| `pou_lifecycle.py` | Creation, duplicate/rename/delete, local empty graphical shapes and namespace checks | POU service, native store, `createPouObject` and name-collision actions | Later delegate model changes; retain workspace and transactional publication. Test no-clobber, name collision and all legal combinations. Nonempty authoring not exposed. |
+| `pous.py` | POU identity, extension/folder mappings, envelope inspection, revision and atomic writes | `pou-file-extensions.ts`, `pou-text-parser.ts`, POU service | Creation destinations use native mappings; retain discovery, file policy and atomic publication. Test all 14 combinations, exact bytes and invalid identities. |
+| `pou_source.py` | Lossless split, local identity/envelope rules and serializer | `matchPouHeader`, `extractVariablesSection`, `serializePouToText`, signature serializer | Retain exact span preservation and conservative ambiguity rejection until native spans qualify; native serializer roundtrip tested here, not used to rewrite arbitrary formatting. New identities and canonical creation use native validation and serialization. Test CRLF/BOM, untouched sections and malformed envelopes. |
+| `pou_lifecycle.py` | Creation, duplicate/rename/delete, local empty graphical shapes and namespace checks | POU service, native store, `createPouObject` and name-collision actions | Native creation factory and declaration validation; retain workspace and transactional publication. Test no-clobber, name collision and all legal combinations. Nonempty authoring not exposed. |
 | `pou_namespace.py` | Library archive interpretation and namespace collision checks | `parseStlibArchive`, `selectBuildLibraryArchives`, `stlibToSystemLibrary`, `elementNameCollision`, `newGlobalNameCollision` | Later replace archive/engineering rules; retain trusted library pool snapshot and fail-closed checks. Test active/missing libraries, namespace and concurrent changes. |
 | `pou_refactor.py` | Conservative exact-span reference change plans | `findAllReferencesToVariable`, datatype and GVL reference helpers, `searchProject` | Retain absence/proof gate and byte patches; later replace semantic discovery. Upstream reference helpers not proven complete for all languages/graphs. Test incomplete analysis refusal and safe rename/delete. |
-| `graphical.py` | Local POU/JSON extraction and graph normalization | Native POU parser, `flow-schemas.ts`, `buildRungFromSpec`, LD/FBD node builders, `restampFlowBlockVariants`, layout | Later native parsing/factories; retain MCP domain result mapping. Test graphical shape, connected rung and pin signatures; FBD connected authoring not qualified. |
+| `graphical.py` | Local POU/JSON extraction and graph normalization | Native POU parser, `flow-schemas.ts`, `buildRungFromSpec`, LD/FBD node builders, `restampFlowBlockVariants`, layout | Native body shape recognition, shared lossless source envelope and local domain projection. Test graphical shape, connected rung and pin signatures; FBD connected authoring not qualified. |
 | `variables.py` | POU declarations and resource globals | `parseVariableDeclarations`, `classifyType`, declaration generator, `applyVariablesToText` | **Replaced source grammar**; resource globals mapping remains. Exact local envelope isolates declarations from opaque body. Test grouped names, multiline, comments, locations, invalid declarations and all languages. |
 | `datatypes.py` | .dt discovery and STRUCT/ENUM/ARRAY parser | `parseDataTypeFromText`, `serializeDataTypeToText` | **Replaced grammar**; retain containment/discovery and result mapping. Native type aliases unsupported. Test roundtrip, name mismatch, fields/arrays and malformed data. |
-| `lexical.py` | Comment/string-aware token spans | `tokenizeStTriviaLine`, `blankTrivia` in variable-declarations | Later replace ST trivia recognition; retain exact offsets and conservative edits. Test nested comments, IEC escapes and Unicode offsets before migration; hybrid bodies not ST. |
+| `lexical.py` | Comment/string-aware token spans | `tokenizeStTriviaLine`, `blankTrivia` in variable-declarations | Shared conservative offset scanner recognizes nested comments and IEC escapes; semantic discovery remains separate. Test nested comments, IEC escapes and Unicode offsets before migration; hybrid bodies not ST. |
 | `references.py` | Symbol resolution, read/write/call heuristics and dependency links | variable/data-type/GVL reference helpers, `searchProject`, STruC++ | Later replace native-supported discovery; retain explicit completeness and MCP relation mapping. Do not equate search hits with semantic proof. Test ambiguity and all languages. |
-| `symbols.py` | Engineering symbol inventory, type/library vocabulary | store project model, `IEC_BASE_TYPES`, `stlibToSystemLibrary`, `resolveFunctionBlockPins` | Later delegate model/library lookups; retain MCP projection. Test resource/GVL/library namespaces and missing libraries. |
+| `symbols.py` | Engineering symbol inventory, type/library vocabulary | store project model, `IEC_BASE_TYPES`, `stlibToSystemLibrary`, `resolveFunctionBlockPins` | Native built-in vocabulary and bundled signatures; project/optional library resolution remains partial. Test resource/GVL/library namespaces and missing libraries. |
 | `languages.py` | Local matrix and LD/FBD vocabulary | `pou-file-extensions.ts`, native node builders, flow schemas | Later derive engineering vocabulary; retain MCP-specific supported/blocked capabilities. Test matrix and supported mutations; SFC remains unsupported. |
 | `execution.py` | Task and Program Instance normalization | Project service, loaded store configuration | Later native load; retain MCP projection. Test missing and malformed configuration. |
 | `io.py` | Device board and local pin configuration | CLI `inspect image`, hardware module, `buildIoDiagnostics`, project model | Later use official inspection for supported operations; current API has distinct stored mapping semantics. Test active board and pin values. |
@@ -93,12 +98,15 @@ I/O image inspection, not arbitrary source/model navigation.
 | `pou_transaction.py` | Stage, exact revision, rollback, recovery record | No equivalent MCP transaction | Retain. Test partial publication, race and rollback/recovery. |
 | `recovery.py` | Persistent guard and recovery metadata | No equivalent MCP transaction | Retain. Test interrupted recovery and operation blocking. |
 
-Native library signatures, full store integration, full semantic reference
+Optional library resolution, full store integration, full semantic reference
 resolution, nonempty graphical authoring and runtime/debug are not qualified
 by this PR. No new graphical or online capability is advertised. The
 upstream serializers may normalize arbitrary formatting; canonical fixture
 roundtrip success does not establish general exact-byte preservation.
 
-The one-shot TypeScript loading path prioritizes isolation and simplicity over
-throughput. Repeated declaration inspection incurs process startup overhead;
+The one-shot TypeScript loading path retains process isolation. A thread-safe
+128-entry LRU caches small successful pure results by exact request and trusted
+installation; requests and results must each fit 64 KiB. Installation identity
+is checked even on a hit, and each response is decoded independently. Errors
+are never cached. Cold starts and large operations still pay startup cost;
 performance and a persistent or prebuilt bridge are not yet qualified.

@@ -1,5 +1,7 @@
 """Unit tests for native POU envelope construction and lossless field edits."""
 
+import json
+
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -27,7 +29,10 @@ def test_native_envelope_parts(
     )
     parsed = split_source(content, pou_type, "Demo", language)
     assert parsed.content == content
-    assert parsed.body.strip("\r\n") == body
+    if language in {"ld", "fbd"}:
+        assert json.loads(parsed.body) == json.loads(body)
+    else:
+        assert parsed.body.strip("\r\n") == body
     assert parsed.return_type == return_type
     assert "x : BOOL" in parsed.declarations
 

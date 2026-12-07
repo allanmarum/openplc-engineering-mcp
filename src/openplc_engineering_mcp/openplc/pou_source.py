@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.lexical import blank_trivia
+from openplc_engineering_mcp.openplc.native_bridge import invoke_native
 
 _KEYWORDS = {"program": "PROGRAM", "function": "FUNCTION", "function-block": "FUNCTION_BLOCK"}
 _EXTENSIONS = {"st": ".st", "il": ".il", "ld": ".ld", "fbd": ".fbd", "python": ".py", "cpp": ".cpp"}
@@ -66,6 +67,16 @@ def validate_identity(pou_type: str, language: str, name: str, return_type: str 
     elif return_type is not None:
         raise ToolError("Only Functions may declare a return type")
     return _EXTENSIONS[language]
+
+
+def native_destination(pou_type: str, language: str, name: str, return_type: str | None) -> tuple[str, str]:
+    """Get the upstream identity and path mapping, checked against the allowed layout."""
+    expected_extension = validate_identity(pou_type, language, name, return_type)
+    result = invoke_native("pou_identity", name, language=language, kind=pou_type)
+    if (not isinstance(result, dict) or result.get("extension") != expected_extension
+            or result.get("folder") not in {"programs", "functions", "function-blocks"}):
+        raise ToolError("Invalid native POU destination")
+    return result["folder"], expected_extension
 
 
 def _declaration_end(region: str, *, graphical: bool = False) -> int:
@@ -158,7 +169,7 @@ def serialize_source(
     language: str,
     *,
     declarations: str,
-    body: str,
+    body: str | None,
     return_type: str | None = None,
     documentation: str = "",
 ) -> str:
@@ -168,20 +179,14 @@ def serialize_source(
     """
     validate_identity(pou_type, language, name, return_type)
     variables = _declarations_text(declarations)
-    _validate_body(body, pou_type, language)
-    keyword = _KEYWORDS[pou_type]
-    header = f"{keyword} {name}"
-    if return_type is not None:
-        header += f" : {return_type}"
-    separator = "\n" if language in {"python", "cpp"} else "\n\n"
-    terminal_separator = "\n" if language in {"ld", "fbd"} else "\n\n"
-    result = (
-        _documentation_text(documentation, "\n")
-        + header + "\n"
-        + variables + separator
-        + body + terminal_separator
-        + "END_" + keyword
+    _documentation_text(documentation, "\n")  # Check unsafe delimiters before native serialization.
+    _validate_body(body or "", pou_type, language)
+    result = invoke_native(
+        "serialize_pou", variables, name=name, kind=pou_type, language=language,
+        return_type=return_type or "", documentation=documentation, body=body or "",
     )
+    if not isinstance(result, str):
+        raise ToolError("Invalid native POU serialization")
     split_source(result, pou_type, name, language)
     return result
 
@@ -222,6 +227,8 @@ def edit_source(
         header = header[:start] + return_type + header[end:]
 
     variables = source.declarations if declarations is None else _declarations_text(declarations)
+    if declarations is not None and variables.strip():
+        invoke_native("validate_declarations", variables)
     body_region = source.body
     if body is not None:
         _validate_body(body, pou_type, language)

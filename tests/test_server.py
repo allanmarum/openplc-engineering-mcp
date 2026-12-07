@@ -338,7 +338,7 @@ async def test_list_datatype_errors_are_exposed_through_mcp(client: Client, tmp_
     result = await client.call_tool("list_datatypes", {"project_path": str(project)})
 
     assert result.is_error
-    assert "does not match filename identity" in tool_text(result)
+    assert "does not match the expected name" in tool_text(result)
 
 
 @pytest.mark.anyio

@@ -10,7 +10,7 @@ The project uses the official Model Context Protocol Python SDK and stdio transp
 
 Requirements: Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 
-The release support baseline is Ubuntu 24.04 LTS x86_64 with CPython 3.12.14. [Release contract revision 1](docs/release-contract.md) freezes the thirteen-tool research interface. The current development surface is [development contract D3 (draft)](docs/development-contract.md).
+The release support baseline is Ubuntu 24.04 LTS x86_64 with CPython 3.12.14. [Release contract revision 1](docs/release-contract.md) freezes the thirteen-tool research interface. The current development surface is [development contract D4 (draft)](docs/development-contract.md).
 
 ```bash
 git clone https://github.com/allanmarum/openplc-engineering-mcp.git
@@ -57,7 +57,7 @@ uv run pytest
 
 `get_project_overview` provides an engineering navigation map; `get_project_structure` inventories recognized physical artifacts. Use specialized inspection tools for details. `get_supported_languages` reports the pinned language/capability matrix and LD/FBD vocabulary. `list_symbols`, `find_references`, `get_dependencies`, and `search_symbols` support conservative semantic navigation.
 
-Inspection tools are read-only. `create_pou` and `update_pou` require authorized workspace roots. New POU identities also require the trusted server-side `OPENPLC_MCP_LIBRARY_ROOTS` configuration (complete bundled and installed `.stlib` pool). The incomplete D3 draft supports textual/hybrid creation and independent field edits, plus empty graphical creation; nonempty diagram authoring and complete multilingual reference-aware lifecycle remain blocked. Conservative duplication, static rename and unreferenced deletion are available in the draft. Complete ST replacement remains available. Lifecycle tools create, update metadata, clone, export, and import current-format projects with both sources and destinations under `OPENPLC_MCP_WORKSPACE_ROOTS`. Incomplete metadata recovery blocks further unsafe operations until [operator recovery](docs/tools.md#metadata-recovery). `compile_project` requires `openplc-cli` on `PATH`.
+Inspection tools are read-only. D4 native-backed operations require the [pinned native bridge installation](docs/native-first.md#installation). `create_pou` and `update_pou` require authorized workspace roots. New POU identities also require the trusted server-side `OPENPLC_MCP_LIBRARY_ROOTS` configuration (complete bundled and installed `.stlib` pool). The incomplete D4 draft supports textual/hybrid creation and independent field edits, plus empty graphical creation; nonempty diagram authoring and complete multilingual reference-aware lifecycle remain blocked. Conservative duplication, static rename and unreferenced deletion are available in the draft. Complete ST replacement remains available. Lifecycle tools create, update metadata, clone, export, and import current-format projects with both sources and destinations under `OPENPLC_MCP_WORKSPACE_ROOTS`. Incomplete metadata recovery blocks further unsafe operations until [operator recovery](docs/tools.md#metadata-recovery). `compile_project` requires `openplc-cli` on `PATH`.
 
 ## Documentation
 
@@ -73,6 +73,6 @@ See [OpenPLC projects](docs/openplc-projects.md) for the current-format boundary
 
 ## Scope
 
-The current version covers inspection and shallow validation, multilingual structured POU inspection, language/capability discovery, engineering symbol discovery, conservative reference/dependency navigation, guarded POU creation and field editing (D3 draft), compilation via `openplc-cli`, and the lifecycle tools (create, metadata, clone, package export/import) under authorized workspace roots. full graphical/dynamic reference refactoring, whole-body graphical authoring, data-type modification, resource-configuration modification, deployment, runtime control, variable forcing, authentication, HTTP transport, and generic shell/filesystem tools are not implemented.
+The current version covers inspection and shallow validation, multilingual structured POU inspection, language/capability discovery, engineering symbol discovery, conservative reference/dependency navigation, guarded POU creation and field editing (D4 draft), compilation via `openplc-cli`, and the lifecycle tools (create, metadata, clone, package export/import) under authorized workspace roots. full graphical/dynamic reference refactoring, whole-body graphical authoring, data-type modification, resource-configuration modification, deployment, runtime control, variable forcing, authentication, HTTP transport, and generic shell/filesystem tools are not implemented.
 
 See [`docs/scope.md`](docs/scope.md) for the current boundary.

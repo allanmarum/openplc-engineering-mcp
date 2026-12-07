@@ -11,13 +11,9 @@ from mcp.server.mcpserver.exceptions import ToolError
 from openplc_engineering_mcp.openplc.datatypes import list_datatypes
 from openplc_engineering_mcp.openplc.graphical import DomainGraph, parse_pou_envelope
 from openplc_engineering_mcp.openplc.lexical import blank_trivia, find_identifier_occurrences
+from openplc_engineering_mcp.openplc.native_catalog import builtin_catalog
 from openplc_engineering_mcp.openplc.pous import PouInfo, list_pous, read_pou
 from openplc_engineering_mcp.openplc.project import load_project_document
-from openplc_engineering_mcp.openplc.symbols import (
-    _BUILTIN_FUNCTION_BLOCKS,
-    _BUILTIN_FUNCTIONS,
-    _ELEMENTARY_TYPES,
-)
 from openplc_engineering_mcp.openplc.variables import list_global_variables, list_variables
 
 ReferenceKind = Literal[
@@ -103,6 +99,8 @@ class SymbolIndex:
     gvl_members: dict[str, str] = field(default_factory=dict)
     gvl_members_by_simple: dict[str, list[str]] = field(default_factory=dict)
     builtins: set[str] = field(default_factory=set)
+    builtin_functions: set[str] = field(default_factory=set)
+    builtin_function_blocks: set[str] = field(default_factory=set)
     elementary: set[str] = field(default_factory=set)
 
 
@@ -116,9 +114,11 @@ def _build_symbol_index(project_path: str, project: dict[str, Any]) -> SymbolInd
         index.data_types.add(item["name"])
     for item in list_global_variables(project_path):
         index.resource_globals.add(item["name"])
-    index.builtins.update(_BUILTIN_FUNCTIONS)
-    index.builtins.update(_BUILTIN_FUNCTION_BLOCKS)
-    index.elementary.update(_ELEMENTARY_TYPES)
+    catalog = builtin_catalog()
+    index.builtin_functions.update(catalog["functions"])
+    index.builtin_function_blocks.update(catalog["function_blocks"])
+    index.builtins.update(index.builtin_functions | index.builtin_function_blocks)
+    index.elementary.update(catalog["elementary_types"])
 
     data = project.get("data")
     if not isinstance(data, dict):
@@ -166,9 +166,9 @@ def _candidates_for(index: SymbolIndex, name: str) -> list[str]:
         add_if(folded in index.gvl_members, "global_variable")
     else:
         add_if(folded in index.gvl_members_by_simple, "global_variable")
-    add_if(any(folded == item.casefold() for item in _BUILTIN_FUNCTIONS), "builtin_function")
+    add_if(any(folded == item.casefold() for item in index.builtin_functions), "builtin_function")
     add_if(
-        any(folded == item.casefold() for item in _BUILTIN_FUNCTION_BLOCKS),
+        any(folded == item.casefold() for item in index.builtin_function_blocks),
         "builtin_function_block",
     )
     add_if(any(folded == item.casefold() for item in index.elementary), "elementary_type")
@@ -956,7 +956,7 @@ def _dependency_edges_for_names(
 
     # The IEC interface is structural evidence even for graphical or hybrid bodies.
     # Match the declared type, not arbitrary identifiers in an array bound.
-    type_names = index.data_types | index.elementary | index.function_blocks | set(_BUILTIN_FUNCTION_BLOCKS)
+    type_names = index.data_types | index.elementary | index.function_blocks | index.builtin_function_blocks
     for variable in declared:
         declared_type = variable["type"].strip()
         if re.match(r"ARRAY\b", declared_type, re.IGNORECASE):

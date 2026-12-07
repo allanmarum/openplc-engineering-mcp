@@ -1,6 +1,6 @@
 # MCP tools
 
-The [development contract](development-contract.md) records the current D3 draft tool surface. [Release contract revision 1](release-contract.md) remains the frozen thirteen-tool research interface. This document is the source for detailed inputs, outputs, errors, and operation semantics.
+The [development contract](development-contract.md) records the current D4 draft tool surface. [Release contract revision 1](release-contract.md) remains the frozen thirteen-tool research interface. This document is the source for detailed inputs, outputs, errors, and operation semantics.
 
 The current server registers the twenty-seven domain-oriented tools listed in the [development contract](development-contract.md). All tools use `open_world_hint: false`. Inspection and diagnostics tools are read-only. Local-write tools are `compile_project`, `create_pou`, `update_pou`, `duplicate_pou`, `rename_pou`, `delete_pou`, `create_project`, `update_project_metadata`, `clone_project`, `export_project`, and `import_project`. Compilation may write local build artifacts through the OpenPLC CLI; lifecycle sources and destinations are constrained by `OPENPLC_MCP_WORKSPACE_ROOTS`.
 
@@ -407,9 +407,9 @@ Supported `kinds`:
 | `communication_object` | Servers and remote devices (incl. OPC-UA node bindings when present) |
 | `pou` | Current-format POUs |
 
-Full `.stlib` library signatures are **not** installed into the MCP process; library entries report `signatures: not_available_without_editor_library_pool`. Built-in names are authoritative for the pinned editor keyword tables but do not include full parameter signatures.
+Built-in names use the pinned IEC registry and editor keyword table. Built-in callable entries include `detail.signatures` from native bundled `.stlib` archives and pin resolvers; keyword-only entries may have an empty signature list. Optional library references still report `signatures: not_available_without_editor_library_pool`.
 
-Unknown `kinds` values are tool errors. Result `completeness` is `partial` because library member signatures and dynamic host-language symbols are out of scope.
+Unknown `kinds` values are tool errors. Result `completeness` is `partial` because optional library member signatures and dynamic host-language symbols remain partial.
 
 ## `find_references`
 

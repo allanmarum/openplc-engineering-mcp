@@ -153,3 +153,26 @@ def test_native_ladder_factory_compiles(
     (project / "pous/programs/main.ld").write_text(native_graphical_probe["source"])
     result = compile_project(str(project))
     assert result["success"], result
+
+
+def test_native_parser_cache_is_bounded_and_isolates_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import patch
+
+    root, node = native_bridge._configuration()
+    monkeypatch.setattr(native_bridge, "_CACHE_ENTRIES", 2)
+    monkeypatch.setattr(native_bridge, "_CACHE", native_bridge.OrderedDict())
+    with (
+        patch.object(native_bridge, "_configuration", return_value=(root, node)) as verify,
+        patch.object(native_bridge.subprocess, "run", wraps=native_bridge.subprocess.run) as run,
+    ):
+        source = "VAR\n    cachedVariable : INT;\nEND_VAR"
+        first = invoke_native("parse_variables", source)
+        first[0]["name"] = "modified"
+        assert invoke_native("parse_variables", source)[0]["name"] == "cachedVariable"
+        assert run.call_count == 1
+        assert verify.call_count == 2
+        invoke_native("parse_variables", source.replace("cachedVariable", "secondVariable"))
+        invoke_native("parse_variables", source.replace("cachedVariable", "thirdVariable"))
+        assert len(native_bridge._CACHE) == 2
+        assert invoke_native("parse_variables", source)[0]["name"] == "cachedVariable"
+        assert run.call_count == 4

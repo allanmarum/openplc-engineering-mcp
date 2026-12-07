@@ -13,6 +13,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.compiler import invalidate_diagnostics, project_operation_lock
 from openplc_engineering_mcp.openplc.graphical import DomainGraph, POUEnvelope, parse_pou_envelope
+from openplc_engineering_mcp.openplc.lexical import blank_trivia
 from openplc_engineering_mcp.openplc.pou_source import edit_source
 from openplc_engineering_mcp.openplc.project import is_contained, list_source_files, load_project
 from openplc_engineering_mcp.openplc.recovery import require_recovered
@@ -245,7 +246,10 @@ def _validate_st_envelope(content: str, pou_type: PouType, pou_name: str) -> Non
         raise ToolError("Replacement Function must declare a return type")
 
     terminal_keyword = _POU_TERMINAL_KEYWORDS[pou_type]
-    if re.search(rf"\b{terminal_keyword}\b", remaining[declaration.end() :], re.IGNORECASE) is None:
+    if re.search(
+        rf"^[ \t]*{terminal_keyword}[ \t\r\n]*\Z",
+        blank_trivia(remaining[declaration.end():]), re.IGNORECASE | re.MULTILINE,
+    ) is None:
         raise ToolError(f"Replacement POU is missing {terminal_keyword}")
 
 
