@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import tempfile
 from pathlib import Path
 
@@ -46,14 +47,17 @@ async def smoke(command: str, project: Path) -> None:
 
     # The server runs from an unrelated working directory; only the console
     # command and the stdio protocol are involved.
-    server = StdioServerParameters(command=command, cwd=str(project.parent))
+    server = StdioServerParameters(
+        command=command, cwd=str(project.parent),
+        env={**os.environ, "OPENPLC_MCP_WORKSPACE_ROOTS": str(project.parent)},
+    )
     with anyio.fail_after(60):
         async with stdio_client(server) as streams:
             async with ClientSession(*streams) as session:
                 await session.initialize()
                 listed = await session.list_tools()
-                if len(listed.tools) != 23:
-                    raise RuntimeError(f"expected twenty-three tools, found {len(listed.tools)}")
+                if len(listed.tools) != 27:
+                    raise RuntimeError(f"expected twenty-seven tools, found {len(listed.tools)}")
 
                 is_error, payload, _ = await call(
                     "validate_project", {"project_path": str(project)}

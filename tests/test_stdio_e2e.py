@@ -31,12 +31,18 @@ async def test_stdio_project_round_trip(tmp_path: Path) -> None:
     pou = tmp_path / "pous" / "programs" / "MAIN.st"
     pou.parent.mkdir(parents=True)
     pou.write_bytes(source.encode("utf-8"))
+    (tmp_path / "pous" / "function-blocks").mkdir()
+    pool = tmp_path / "library-pool"
+    pool.mkdir()
+    (pool / "standard.stlib").write_text(json.dumps({"manifest": {"name": "standard"}}))
     replacement = "PROGRAM MAIN\n    (* Updated through stdio: ação *)\nEND_PROGRAM\n"
     arguments = {"project_path": str(tmp_path), "pou_name": "MAIN"}
     server = StdioServerParameters(
         command=sys.executable,
         args=["-m", "openplc_engineering_mcp.server"],
         cwd=tmp_path,
+        env={**os.environ, "OPENPLC_MCP_WORKSPACE_ROOTS": str(tmp_path),
+             "OPENPLC_MCP_LIBRARY_ROOTS": str(pool)},
     )
 
     # Bound protocol waits; the SDK owns and reaps the child even on failure/cancellation.
@@ -86,6 +92,67 @@ async def test_stdio_project_round_trip(tmp_path: Path) -> None:
                 assert reread.structured_content is not None
                 assert reread.structured_content["content"] == replacement
                 assert reread.structured_content["content_hash"] == new_hash
+
+                created = await session.call_tool(
+                    "create_pou",
+                    {
+                        "project_path": str(tmp_path),
+                        "pou_name": "NewBlock",
+                        "pou_type": "function-block",
+                        "language": "st",
+                        "expected_absent": True,
+                        "declarations_text": "VAR\n    flag : BOOL;\nEND_VAR",
+                        "body_text": "flag := TRUE;",
+                    },
+                )
+                assert not created.is_error, created.content
+                assert created.structured_content is not None
+                edited = await session.call_tool(
+                    "update_pou",
+                    {
+                        "project_path": str(tmp_path),
+                        "pou_name": "NewBlock",
+                        "expected_content_hash": created.structured_content["content_hash"],
+                        "body_text": "flag := FALSE;",
+                    },
+                )
+                assert not edited.is_error, edited.content
+                reread_new = await session.call_tool(
+                    "read_pou", {"project_path": str(tmp_path), "pou_name": "NewBlock"}
+                )
+                assert not reread_new.is_error
+                assert reread_new.structured_content is not None
+                assert reread_new.structured_content["body_text"] == "flag := FALSE;"
+
+                assert edited.structured_content is not None
+                duplicated = await session.call_tool(
+                    "duplicate_pou", {
+                        "project_path": str(tmp_path), "pou_name": "NewBlock", "new_name": "CopiedBlock",
+                        "expected_content_hash": edited.structured_content["content_hash"],
+                        "expected_absent": True,
+                    },
+                )
+                assert not duplicated.is_error, duplicated.content
+                assert duplicated.structured_content is not None
+                renamed = await session.call_tool(
+                    "rename_pou", {
+                        "project_path": str(tmp_path), "pou_name": "CopiedBlock", "new_name": "RenamedBlock",
+                        "expected_content_hash": duplicated.structured_content["content_hash"],
+                        "expected_absent": True,
+                    },
+                )
+                assert not renamed.is_error, renamed.content
+                assert renamed.structured_content is not None
+                deleted = await session.call_tool(
+                    "delete_pou", {
+                        "project_path": str(tmp_path), "pou_name": "RenamedBlock",
+                        "expected_content_hash": renamed.structured_content["content_hash"],
+                    },
+                )
+                assert not deleted.is_error, deleted.content
+                assert deleted.structured_content is not None
+                assert deleted.structured_content["content_hash"] is None
+
 
     # Reaching here also requires both SDK contexts to finish their shutdown paths.
     assert pou.read_bytes() == replacement.encode("utf-8")

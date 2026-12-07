@@ -1,8 +1,8 @@
 # MCP tools
 
-The [development contract](development-contract.md) records the current D2 tool surface. [Release contract revision 1](release-contract.md) remains the frozen thirteen-tool research interface. This document is the source for detailed inputs, outputs, errors, and operation semantics.
+The [development contract](development-contract.md) records the current D3 draft tool surface. [Release contract revision 1](release-contract.md) remains the frozen thirteen-tool research interface. This document is the source for detailed inputs, outputs, errors, and operation semantics.
 
-The current server registers the twenty-three domain-oriented tools listed in the [development contract](development-contract.md). All tools use `open_world_hint: false`. Inspection and diagnostics tools are read-only. Local-write tools are `compile_project`, `update_pou`, `create_project`, `update_project_metadata`, `clone_project`, `export_project`, and `import_project`. Compilation may write local build artifacts through the OpenPLC CLI; lifecycle sources and destinations are constrained by `OPENPLC_MCP_WORKSPACE_ROOTS`.
+The current server registers the twenty-seven domain-oriented tools listed in the [development contract](development-contract.md). All tools use `open_world_hint: false`. Inspection and diagnostics tools are read-only. Local-write tools are `compile_project`, `create_pou`, `update_pou`, `duplicate_pou`, `rename_pou`, `delete_pou`, `create_project`, `update_project_metadata`, `clone_project`, `export_project`, and `import_project`. Compilation may write local build artifacts through the OpenPLC CLI; lifecycle sources and destinations are constrained by `OPENPLC_MCP_WORKSPACE_ROOTS`.
 
 The public registrations live in `src/openplc_engineering_mcp/server.py`. OpenPLC behavior is grouped by responsibility under `src/openplc_engineering_mcp/openplc/`.
 
@@ -18,7 +18,11 @@ All project-inspection tools target the **current OpenPLC Editor project format 
 | `get_execution_configuration` | yes | Inspect configured Tasks and Program Instances |
 | `get_io_configuration` | yes | Inspect the selected device board and its active local physical I/O mapping |
 | `read_pou` | yes | Read a POU by domain name with structured body inspection |
-| `update_pou` | no | Replace the complete content of an existing Structured Text POU |
+| `create_pou` | no | Create a canonical POU with absence precondition (D3 draft) |
+| `update_pou` | no | Replace ST source or edit selected POU fields (D3 draft) |
+| `duplicate_pou` | no | Duplicate POU with verified identity (D3 draft) |
+| `rename_pou` | no | Rename POU and proven static references (D3 draft) |
+| `delete_pou` | no | Delete a POU only after a relevant absence proof (D3 draft) |
 | `list_variables` | yes | Inspect variables declared by a POU |
 | `list_global_variables` | yes | Inspect the project's resource-level global variables |
 | `list_symbols` | yes | Discover engineering symbols (types, GVLs, builtins, libraries, tasks, I/O, communication, POUs) |
@@ -278,66 +282,43 @@ The `content` and `content_hash` are derived from the same exact persisted bytes
 
 Python and C++ bodies are returned as text; dynamic host-language references are not semantically resolved and are reported as partial/unsupported rather than complete.
 
+## `create_pou`
+
+D3 draft; not yet fully qualified. Required: `project_path`, `pou_name`, `pou_type` (program/function/function-block), `language`, `expected_absent: true`. Optional: `declarations_text` (complete IEC declaration blocks), `body_text`, `return_type` (required for Functions), and `documentation`.
+
+ST and IL support all three kinds; Python and C++ support Function Blocks only. In this draft LD/FBD creation accepts only the native empty body; arbitrary raw graph JSON is rejected. Nonempty domain-graph construction, native library signature/collision resolution, and complete lifecycle remain blocked. Use `read_pou` and `list_pous` for read-back. The result is `{"name":"Demo","content_hash":"sha256:..."}`.
+
+The project must be inside `OPENPLC_MCP_WORKSPACE_ROOTS`. The server operator must configure `OPENPLC_MCP_LIBRARY_ROOTS` (absolute directories separated by the OS path separator) to the complete installed Editor library pool, including bundled archives and the user library directory. Name creation fails closed when the pool is missing, malformed, or missing an active library. Names collide case-insensitively across recognized artifacts, HMI, communication devices and EtherCAT slaves, derived types and `.stlib` symbols. The configured pool is rechecked before publishing. The operation rejects symlinks in the scanned engineering tree, stages and flushes the source, rechecks the inspected bytes, and publishes with a no-clobber hard link. No task assignment or compilation is implicit. This is not a cross-process transaction or full native namespace proof.
+
 ## `update_pou`
 
-Input:
+Required: `project_path`, `pou_name`, `expected_content_hash` from `read_pou`. Specify either `content` (complete ST source, existing contract) or at least one of `declarations_text`, `body_text`, `documentation`, `return_type` (Function only). Omitted fields are unchanged; empty documentation or declarations clear that field. Identity/category/language/path are immutable.
 
-- `project_path: str`;
-- `pou_name: str`;
-- `content: str`;
-- `expected_content_hash: str`.
+Selected field edits support ST/IL/Python/C++; graphical documentation is editable, but graphical body/interface replacement requires the native graph adapter. Host-language source is not executed. The source envelope is checked separately from explicit compilation. Legacy full-source updates continue to accept ST only.
 
-Replaces the complete persisted representation of an existing Structured Text POU selected by domain name. The caller never supplies a filesystem path; the MCP resolves the canonical POU file internally. The operation updates one existing POU in place — it does not create, delete, rename, move, or convert POUs.
+All POU mutations require an authorized workspace root. Case-insensitive duplicate stems, stale hashes, symlink targets, invalid identities/envelopes and filesystem failures reject without replacement. Single-file publication is staged and atomically replaced; it is not synchronized with other processes or the Editor. See [POU update](openplc-projects.md#pou-update). Successful mutations invalidate cached diagnostics.
 
-Returns the updated POU identity and the new exact-byte hash:
+Returns `{"name":"Demo","content_hash":"sha256:..."}`. Use `read_pou` to confirm persisted content; use `compile_project` separately to check compiler validity.
 
-```json
-{
-  "name": "MAIN",
-  "content_hash": "sha256:..."
-}
-```
+## POU identity lifecycle (D3 draft)
 
-Writable scope:
+All three tools require authorized workspace roots, an exact source hash from `read_pou`, and the complete server-configured native library pool. They do not operate on a raw caller-supplied path. Source/destination names are case-sensitive for selection and case-insensitive for collision checks.
 
-- Structured Text (`.st`) is the only writable language in v1;
-- supported existing POU types are Program, Function Block, and Function;
-- the whole POU is replaced, so documentation, a Function return type, POU-local declaration blocks, body logic, comments, and formatting may all change together;
-- POU-local variables are therefore modified through the complete replacement rather than separate variable tools.
+### `duplicate_pou`
 
-Immutable identity:
+Arguments: `project_path`, `pou_name`, `new_name`, `expected_content_hash`, `expected_absent: true`. Copies the source into the canonical category directory, updates its declaration identity, and rewrites proven implicit Function return assignments (ST line/statement start, IL ST/STN) or a native graph's root identity. External references and the original source remain unchanged. Other self references are refused. Hybrid code is copied verbatim only when there is no explicit old-name token; dynamic self-reference equivalence is not qualified.
 
-- the POU name, type, language, and canonical path never change;
-- the replacement must declare the same POU type keyword and exactly the target name;
-- a Function replacement must declare a return type;
-- the matching `END_PROGRAM` / `END_FUNCTION_BLOCK` / `END_FUNCTION` keyword must be present.
+### `rename_pou`
 
-A rename, type change, or language change is a different domain operation and is rejected.
+Arguments: `project_path`, `pou_name`, `new_name`, `expected_content_hash`, `expected_absent: true`, optional `expected_reference_hashes` (mapping of affected engineering-relative file identities to exact SHA-256 revisions). If reference hashes are missing or stale, the error returns the required map without writing. Supported proven external rewrites are textual function calls confirmed by D2 reference coordinates, simple IEC function-block type declarations, and Program Instance `program` bindings in project metadata. Unrelated bytes remain unchanged.
 
-Optimistic concurrency:
+### `delete_pou`
 
-- `expected_content_hash` is required and must match the exact bytes currently on disk;
-- it is normally the `content_hash` returned by the `read_pou()` the edit is based on;
-- a stale or malformed hash rejects the update and leaves the target unchanged.
+Arguments: `project_path`, `pou_name`, `expected_content_hash`. Deletes only when the target-specific scan proves no incoming relevant references. No force or cascade option. Deletion of a referenced POU or opaque/incomplete relevant reference scan is rejected.
 
-The exact guarantee and its residual limits — no cross-process locking, and the race window between the final hash re-check and the atomic replacement — are detailed in [`openplc-projects.md`](openplc-projects.md#pou-update).
+Rename and delete supplement the partial general reference index with a scan of all recognized native engineering bytes, including HMI and device data. Unclassified target occurrences, duplicate/legacy POU identities, unresolved graph references, ambiguous declarations, and nonempty dynamic host-language bodies in other POUs cause a blocking error with file/reason. This is a conservative static subset, not a general type checker or full native refactoring qualification.
 
-Update-time POU resolution is stricter than the read/list tools. If more than one recognized current-format source file shares the requested stem, the update is rejected as ambiguous instead of silently choosing one.
-
-Existing POUs in other languages (`il`, `ld`, `fbd`, `python`, `cpp`) remain readable through the read tools but are rejected by `update_pou` before any mutation.
-
-Persistence safety:
-
-- the replacement is written to a temporary file in the target directory, flushed, `fsync`ed, re-checked against the expected hash, then atomically moved into place;
-- the original POU is never truncated directly;
-- every validation, concurrency, or I/O failure before the final replacement leaves the original bytes unchanged;
-- no backup or history files are created.
-
-`update_pou` deliberately does not compile. Semantic correctness remains the responsibility of an explicit `compile_project()` / `get_diagnostics()` step, which keeps persistence success and compilation success as separate observable facts.
-
-An empty name, empty replacement, malformed expected hash, unknown or ambiguous POU, unsupported language, symbolic-link or non-regular target, stale hash, identity mismatch, missing terminal keyword, or filesystem failure is exposed as an MCP tool error.
-
-This operation should not be used while the same project is actively open in the OpenPLC Editor. See [`openplc-projects.md`](openplc-projects.md) for the editor-interaction limitation.
+All three return `name`, `content_hash` (null for deletion), and `affected_files` (path, before_hash, after_hash; null means absent). Transactions stage old/new bytes, write a persistent version-2 recovery record, recheck all scanned inputs and the library pool, publish one file at a time, and restore verified previous bytes on failure. There is no cross-process lock or multi-file atomic visibility. If rollback cannot be proved, the record blocks further unsafe operations. An operator must inspect the record's `changes` entries, compare current bytes to `before_base64`/`after_base64`, restore originals (null means remove only the transaction-created file), restore modes, verify all affected bytes, then remove the record; never overwrite unrelated external edits.
 
 ## `list_variables`
 

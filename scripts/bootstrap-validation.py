@@ -272,6 +272,14 @@ def prepare(root: Path, allow_host: bool, no_sandbox: bool) -> None:
     )
     wrapper.chmod(0o755)
     env["PATH"] = str(binary) + os.pathsep + env["PATH"]
+    user_libraries = root / "user-data" / "libraries"
+    user_libraries.mkdir(parents=True, exist_ok=True)
+    library_roots = [strucpp / "node_modules" / "strucpp" / "libs", user_libraries]
+    # The pinned Editor resolves this optional bundled HMI directory in dev mode.
+    hmi_widgets = upstream / "vendor" / "hmi-widgets"
+    if hmi_widgets.is_dir():
+        library_roots.append(hmi_widgets)
+    env["OPENPLC_MCP_LIBRARY_ROOTS"] = os.pathsep.join(str(path) for path in library_roots)
     run(
         [
             str(root / "mcp-venv" / "bin" / "python"),

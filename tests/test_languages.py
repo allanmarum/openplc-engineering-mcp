@@ -44,7 +44,7 @@ def test_python_and_cpp_are_function_block_only() -> None:
         language = require_language(language_id)
         assert language["legal_pou_kinds"] == ["function-block"]
         assert language["body_kind"] == "hybrid"
-        assert language["mcp_mutation"] == "unsupported"
+        assert language["mcp_mutation"] == "partial"
         assert language["cli_create"] == "unsupported"
 
 

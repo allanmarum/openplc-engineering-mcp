@@ -58,7 +58,7 @@ class POUEnvelope(TypedDict):
 
 _DOCUMENTATION_RE = re.compile(r"^[\s\ufeff]*\(\*\s*(.*?)\s*\*\)\s*\n", re.DOTALL)
 _DECLARATION_RE = re.compile(
-    r"^\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+(\w+)(?:\s*:\s*(\w+))?",
+    r"^[\s\ufeff]*(PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+(\w+)(?:\s*:\s*(\w+))?",
     re.IGNORECASE,
 )
 _GRAPHICAL_BODY_START_RE = re.compile(r"^\{", re.MULTILINE)
@@ -105,11 +105,16 @@ def _split_body_and_variables(
     remaining: str,
     declaration_end: int,
     pou_type: str,
+    language: str,
 ) -> tuple[str | None, str]:
     """Return (variables_text, body_text)."""
     end_keyword = _find_end_keyword("", pou_type)
-    # Locate END keyword for this POU type only.
-    end_match = re.search(rf"\b{end_keyword}\b", remaining[declaration_end:], re.IGNORECASE)
+    # The native hybrid parser strips only the trailing END keyword. An
+    # occurrence inside Python/C++ source is not the envelope terminator.
+    end_pattern = rf"\b{end_keyword}\b"
+    if language in ("python", "cpp"):
+        end_pattern += r"\s*\Z"
+    end_match = re.search(end_pattern, remaining[declaration_end:], re.IGNORECASE)
     if end_match is None:
         raise ToolError(f"POU is missing {end_keyword}")
     after_decl = declaration_end
@@ -121,7 +126,11 @@ def _split_body_and_variables(
         return None, region.strip("\r\n")
 
     # Graphical bodies start at column-0 '{' after declarations.
-    graphical = _GRAPHICAL_BODY_START_RE.search(region, var_start.start())
+    graphical = (
+        _GRAPHICAL_BODY_START_RE.search(region, var_start.start())
+        if language in ("ld", "fbd")
+        else None
+    )
     if graphical is not None:
         variables = region[var_start.start() : graphical.start()].rstrip("\r\n")
         body = region[graphical.start() :].strip("\r\n")
@@ -356,7 +365,7 @@ def parse_pou_envelope(content: str, pou_type: str, pou_name: str, language: str
         }
 
     remaining, documentation, decl_end = _declaration(content, pou_type, pou_name)
-    _variables_text, body_text = _split_body_and_variables(remaining, decl_end, pou_type)
+    _variables_text, body_text = _split_body_and_variables(remaining, decl_end, pou_type, language)
 
     limitations: list[str] = []
     graph: DomainGraph | None = None

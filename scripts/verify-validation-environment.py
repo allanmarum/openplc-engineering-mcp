@@ -307,7 +307,8 @@ async def verify(root: Path) -> None:
     accented_source.write_bytes(ACCENTED_BROKEN.encode())
 
     server = StdioServerParameters(
-        command=str(root / "mcp-venv" / "bin" / "openplc-engineering-mcp"), cwd=REPO, env=dict(os.environ)
+        command=str(root / "mcp-venv" / "bin" / "openplc-engineering-mcp"), cwd=REPO,
+        env={**os.environ, "OPENPLC_MCP_WORKSPACE_ROOTS": str(root)},
     )
     with anyio.fail_after(480):
         async with stdio_client(server) as streams:
@@ -315,7 +316,7 @@ async def verify(root: Path) -> None:
                 await session.initialize()
                 listed = await session.list_tools()
                 names = sorted(tool.name for tool in listed.tools)
-                expect("twenty-three discoverable tools", 23, len(names))
+                expect("twenty-seven discoverable tools", 27, len(names))
 
                 async def call(name: str, **extra) -> dict:
                     result = await session.call_tool(name, {"project_path": str(project), **extra})

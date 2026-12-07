@@ -1,21 +1,21 @@
 # Expanded development contract
 
-Contract series: **D1**, established on **2026-11-17**. Maintenance revision: **D2** (multilingual inspection, capabilities, and semantic navigation; no OpenPLC pin change).
+Contract series: **D1**, established on **2026-11-17**. Maintenance revision: **D3 (draft, incomplete)** — POU lifecycle development; no OpenPLC pin change. D2 remains the predecessor, not replaced as a qualified release.
 
 This is the **development** contract for the expanded OpenPLC Engineering MCP series. It is not a qualified release announcement and does not replace or mutate [release contract revision 1](release-contract.md). Revision 1 and its research-release evidence remain frozen in version control under their original source revision.
 
 ## Relationship to revision 1
 
-| Item | Revision 1 (research release) | Development series D1 → D2 |
+| Item | Revision 1 (research release) | Development series D1 → D3 (draft) |
 | --- | --- | --- |
 | Status | Frozen scope for the thirteen-tool research interface | Evolving development surface |
-| Tool count | Exactly thirteen | Twenty-three (thirteen prior + five lifecycle + five multilingual/navigation) |
+| Tool count | Exactly thirteen | Twenty-seven (D2 + four POU lifecycle tools; D3 draft) |
 | OpenPLC pin | `f0bb418b9c3419e573dece4222558570f6a31378` (4.2.12) | `cc4b3bf874628deae0cdf71bc1ac20ec18ee342a` (v4.4.0) |
 | Qualified release claim | Qualification criteria defined; do not relabel development work as that release | No qualified-release claim |
 
 Historical qualification records and experiment evidence that cite revision 1 stay tied to that commit. Do not rewrite them to point at D1/D2.
 
-## Public tool surface (D2)
+## Public tool surface (D3 draft)
 
 The server exposes the following tools over local stdio through the official MCP Python SDK. Detailed parameters, return schemas, errors, and operation semantics remain in [MCP tools](tools.md).
 
@@ -29,7 +29,11 @@ The server exposes the following tools over local stdio through the official MCP
 | `get_execution_configuration` | Read-only Tasks and Program Instances |
 | `get_io_configuration` | Read-only active-board physical I/O inspection |
 | `read_pou` | Read-only source, exact-byte hash, and structured body inspection |
-| `update_pou` | Replace one existing ST POU |
+| `create_pou` | Guarded creation; textual/hybrid bodies and empty native diagrams only in this draft |
+| `update_pou` | Legacy complete ST replacement or selected native POU fields |
+| `duplicate_pou` | Copy with verified identity and exact source revision |
+| `rename_pou` | Rename static proven references; refuse incomplete relevant scans |
+| `delete_pou` | Delete only with a conservative absence proof |
 | `list_variables` | Read-only POU declaration inspection |
 | `list_global_variables` | Read-only resource global-variable inspection |
 | `list_symbols` | Read-only engineering symbol discovery |
@@ -45,7 +49,7 @@ The server exposes the following tools over local stdio through the official MCP
 | `export_project` | Write an MCP current-format ZIP package |
 | `import_project` | Read an MCP package into a new directory |
 
-The discovery assertion in `tests/test_server.py` must match this exact set. Adding, removing, or renaming a tool requires an explicit contract revision of this document (D2 → D3, …).
+The discovery assertion in `tests/test_server.py` must match this exact set. Adding, removing, or renaming a tool requires an explicit contract revision of this document (D3 → D4, …).
 
 ## Upstream baseline (D1 / D2)
 
@@ -78,7 +82,7 @@ Machine-readable pins live in [`environment/validation.json`](https://github.com
 | Compilation | Native (`openplc-cli compile`) |
 | Upload / runtime lifecycle / debug | Native in CLI; **not yet exposed** as MCP tools |
 | Project create / metadata / clone / package import-export | Native via lifecycle tools |
-| Multilingual mutation (non-ST) | **Not implemented** (Feature 03+) |
+| Multilingual mutation (non-ST) | **Partial, unqualified D3 draft**; textual/hybrid creation and field edits, empty graphical creation only |
 | Runtime behavioral qualification | **NOT_YET_QUALIFIED** for Feature 02 offline surface |
 
 ## Workspace and mutation boundary (D1 / D2)
@@ -90,7 +94,7 @@ Machine-readable pins live in [`environment/validation.json`](https://github.com
 - Clone/export/import copy only recognized current-format engineering files (`project.json`, `library.json`, `pous/**`, `datatypes/**`, `devices/**` as recognized by the structure tool). `build/`, credentials, and unrecognized sidecar files are not included. All three operations require a recognized `library.json` for `plc-library`; shallow inspection remains unchanged. The ZIP package format is documented in [MCP tools](tools.md); it is **not** an official OpenPLC archive and **not** a legacy converter.
 - Project deletion is not an implicit lifecycle operation and is not exposed.
 - Compilation remains a separate explicit operation. Persistence success ≠ compiler acceptance ≠ runtime behavior.
-- POU mutation boundary from revision 1 (`update_pou` ST-only, identity immutable, optimistic concurrency) is unchanged.
+- D3 draft adds guarded `create_pou` and field-selective `update_pou`, default-denied outside authorized workspace roots. New identities require the complete trusted native archive pool. Duplication and conservative static rename/delete use staged recoverable transactions. Graphical body/interface editing, graphical and dynamic reference refactoring, and complete native qualification remain BLOCKED. The draft must not be merged as a completed feature.
 - Feature 02 inspection tools are read-only. They apply project containment checks and never mutate sources during inspection. Python and C++ project sources are treated as data and are never executed.
 
 ## Platform support

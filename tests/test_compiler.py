@@ -12,6 +12,12 @@ from openplc_engineering_mcp.openplc import cli, compiler
 from openplc_engineering_mcp.openplc.compiler import compile_project, get_diagnostics
 from openplc_engineering_mcp.openplc.pous import UpdatePouResult, update_pou
 
+
+@pytest.fixture(autouse=True)
+def authorize_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENPLC_MCP_WORKSPACE_ROOTS", str(tmp_path))
+
+
 FAKE_CLI = "/resolved/openplc-cli"
 
 

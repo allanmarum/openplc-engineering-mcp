@@ -18,6 +18,8 @@ from openplc_engineering_mcp.openplc.lifecycle import (
     update_project_metadata,
 )
 from openplc_engineering_mcp.openplc.overview import get_project_overview
+from openplc_engineering_mcp.openplc.pou_lifecycle import create_pou, delete_pou, duplicate_pou, rename_pou
+from openplc_engineering_mcp.openplc.pous import read_pou, update_pou
 from openplc_engineering_mcp.openplc.project import validate_project
 from openplc_engineering_mcp.openplc.recovery import RECOVERY_RECORD
 
@@ -131,3 +133,63 @@ def test_native_lifecycle_round_trip_compiles(workspace_root: Path) -> None:
         output = compiled["output"]
         assert isinstance(output, dict)
         assert output.get("target") == target
+
+
+def test_native_pou_creation_and_body_edit_compile(workspace_root: Path) -> None:
+    created = create_project("NativePouEdit", str(workspace_root), language="st")
+    project = created["path"]
+    _select_validation_target(project)
+    created_pou = create_pou(
+        project, "CalculateValue", "function", "st", True,
+        declarations_text="VAR_INPUT\n    value : INT;\nEND_VAR",
+        body_text="CalculateValue := value;",
+        return_type="INT",
+    )
+    main = read_pou(project, "main")
+    update_pou(
+        project, "main", None, main["content_hash"],
+        declarations_text="VAR\n    result : INT;\nEND_VAR",
+        body_text="result := CalculateValue(1);",
+    )
+    initial = compile_project(project)
+    assert initial["success"], initial
+    updated = update_pou(
+        project, "CalculateValue", None, created_pou["content_hash"],
+        body_text="CalculateValue := value + 1;",
+    )
+    assert read_pou(project, "CalculateValue")["content_hash"] == updated["content_hash"]
+    final = compile_project(project)
+    assert final["success"], final
+
+
+def test_native_referenced_rename_duplicate_and_delete_compile(workspace_root: Path) -> None:
+    created = create_project("NativeIdentity", str(workspace_root), language="st")
+    project = created["path"]
+    _select_validation_target(project)
+    source = create_pou(
+        project, "OriginalCalc", "function", "st", True,
+        declarations_text="VAR_INPUT\n    value : INT;\nEND_VAR",
+        body_text="OriginalCalc := value + 1;", return_type="INT",
+    )
+    main = read_pou(project, "main")
+    caller = update_pou(
+        project, "main", None, main["content_hash"],
+        declarations_text="VAR\n    result : INT;\nEND_VAR",
+        body_text="result := OriginalCalc(7);",
+    )
+    initial = compile_project(project)
+    assert initial["success"], initial
+    duplicate = duplicate_pou(project, "OriginalCalc", "CopyCalc", source["content_hash"], True)
+    duplicated = read_pou(project, "CopyCalc")
+    assert duplicated["content_hash"] == duplicate["content_hash"]
+    renamed = rename_pou(
+        project, "OriginalCalc", "RenamedCalc", source["content_hash"], True,
+        {main["path"]: caller["content_hash"]},
+    )
+    assert read_pou(project, "RenamedCalc")["content_hash"] == renamed["content_hash"]
+    assert read_pou(project, "main")["body_text"] == "result := RenamedCalc(7);"
+    compiled = compile_project(project)
+    assert compiled["success"], compiled
+    delete_pou(project, "CopyCalc", duplicated["content_hash"])
+    final = compile_project(project)
+    assert final["success"], final

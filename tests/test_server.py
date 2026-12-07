@@ -40,6 +40,10 @@ async def test_server_and_tools_are_discoverable(client: Client) -> None:
     assert set(tools) == {
         "clone_project",
         "compile_project",
+        "create_pou",
+        "duplicate_pou",
+        "rename_pou",
+        "delete_pou",
         "create_project",
         "export_project",
         "find_references",
@@ -96,6 +100,10 @@ async def test_server_and_tools_are_discoverable(client: Client) -> None:
     write_tools = {
         "clone_project",
         "compile_project",
+        "create_pou",
+        "duplicate_pou",
+        "rename_pou",
+        "delete_pou",
         "create_project",
         "export_project",
         "import_project",
@@ -375,11 +383,14 @@ async def test_update_pou_schemas_match_the_public_contract(client: Client) -> N
         "pou_name",
         "content",
         "expected_content_hash",
+        "declarations_text",
+        "body_text",
+        "documentation",
+        "return_type",
     }
     assert set(tool.input_schema["required"]) == {
         "project_path",
         "pou_name",
-        "content",
         "expected_content_hash",
     }
     assert tool.output_schema is not None
@@ -392,8 +403,11 @@ async def test_update_pou_schemas_match_the_public_contract(client: Client) -> N
 
 
 @pytest.mark.anyio
-async def test_update_pou_returns_structured_content(client: Client, tmp_path: Path) -> None:
+async def test_update_pou_returns_structured_content(
+    client: Client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """update_pou returns the updated name and hash and persists the replacement."""
+    monkeypatch.setenv("OPENPLC_MCP_WORKSPACE_ROOTS", str(tmp_path))
     project = tmp_path / "project"
     (project / "pous" / "programs").mkdir(parents=True)
     (project / "project.json").write_text(
@@ -423,8 +437,11 @@ async def test_update_pou_returns_structured_content(client: Client, tmp_path: P
 
 
 @pytest.mark.anyio
-async def test_update_pou_errors_are_exposed_through_mcp(client: Client, tmp_path: Path) -> None:
+async def test_update_pou_errors_are_exposed_through_mcp(
+    client: Client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Stale-hash update failures surface as MCP tool errors."""
+    monkeypatch.setenv("OPENPLC_MCP_WORKSPACE_ROOTS", str(tmp_path))
     project = tmp_path / "project"
     (project / "pous" / "programs").mkdir(parents=True)
     (project / "project.json").write_text(
