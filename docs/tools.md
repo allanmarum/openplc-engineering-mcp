@@ -407,7 +407,7 @@ Supported `kinds`:
 | `communication_object` | Servers and remote devices (incl. OPC-UA node bindings when present) |
 | `pou` | Current-format POUs |
 
-Built-in names use the pinned IEC registry and editor keyword table. Built-in callable entries include `detail.signatures` from native bundled `.stlib` archives and pin resolvers; keyword-only entries may have an empty signature list. Optional library references still report `signatures: not_available_without_editor_library_pool`.
+Built-in names use the pinned IEC registry and editor keyword table. Built-in callable entries include `detail.signatures` from native bundled `.stlib` archives and pin resolvers; keyword-only entries may have an empty signature list. Optional library references expose native callable signatures in `detail.pous` when a unique installed archive matches the declared name/version. Otherwise `detail.signatures` reports the explicit unconfigured, missing/ambiguous or unavailable status.
 
 Unknown `kinds` values are tool errors. Result `completeness` is `partial` because optional library member signatures and dynamic host-language symbols remain partial.
 

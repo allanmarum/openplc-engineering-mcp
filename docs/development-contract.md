@@ -92,7 +92,7 @@ Machine-readable pins live in [`environment/validation.json`](https://github.com
 | Variable declarations and named GVLs | Named GVLs via `list_symbols`; resource globals via `list_global_variables` |
 | Custom types (`.dt`) | Native |
 | Tasks and Program Instances | Native |
-| Built-in/optional library references | Native built-in names and available bundled signatures via `list_symbols`; optional libraries remain partial |
+| Built-in/optional library references | Native built-in names and available bundled signatures via `list_symbols`; unique optional-archive matches expose callable signatures; semantic resolution remains partial |
 | Device and I/O configuration | Native |
 | Compilation | Native (`openplc-cli compile`) |
 | Upload / runtime lifecycle / debug | Native in CLI; **not yet exposed** as MCP tools |

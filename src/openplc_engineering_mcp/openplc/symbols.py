@@ -7,7 +7,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from openplc_engineering_mcp.openplc.datatypes import list_datatypes
 from openplc_engineering_mcp.openplc.execution import get_execution_configuration
 from openplc_engineering_mcp.openplc.io import get_io_configuration
-from openplc_engineering_mcp.openplc.native_catalog import builtin_catalog
+from openplc_engineering_mcp.openplc.native_catalog import builtin_catalog, installed_library_details
 from openplc_engineering_mcp.openplc.project import load_project_document
 from openplc_engineering_mcp.openplc.variables import (
     VariableInfo,
@@ -171,15 +171,16 @@ def _library_symbols(project: dict[str, object]) -> list[SymbolInfo]:
         version = entry.get("version")
         if not isinstance(name, str) or not name.strip():
             raise ToolError(f"library reference at index {index} is missing a name")
+        version = version if isinstance(version, str) and version else None
         symbols.append(
             {
                 "kind": "library",
                 "name": name.strip(),
                 "qualified_name": name.strip(),
                 "detail": {
-                    "version": version if isinstance(version, str) and version else None,
+                    "version": version,
                     "scope": "opt_in",
-                    "signatures": "not_available_without_editor_library_pool",
+                    **installed_library_details(name.strip(), version),
                 },
             }
         )
@@ -325,8 +326,8 @@ def list_symbols(
     limitations: list[str] = [
         "Built-in names and available signatures come from the pinned native registry and bundled archives; "
         "editor keyword-only entries may have no signature.",
-        "Opt-in library references expose name/version only; library member signatures are "
-        "not available without the native library manager.",
+        "Opt-in library signatures require a uniquely matched archive in the configured native pool; "
+        "missing, ambiguous or invalid archives are reported explicitly.",
         "Dynamic Python/C++ references are not resolved.",
     ]
 

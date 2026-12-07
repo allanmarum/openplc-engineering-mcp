@@ -28,7 +28,23 @@ const source = serializePouToText(pou)
 const reparsed = parser.parseGraphicalPouFromString(source, 'ld', 'program')
 const input = buildVariableNode({ id: 'input', position: { x: 0, y: 0 }, variant: 'input-variable' })
 const output = buildVariableNode({ id: 'output', position: { x: 200, y: 0 }, variant: 'output-variable' })
+const fbd = parser.parseGraphicalPouFromString(
+  'PROGRAM main\nVAR\n    enable : BOOL;\n    done : BOOL;\nEND_VAR\n\n{"name":"main","rung":{"comment":"","edges":[],"nodes":[]}}\nEND_PROGRAM',
+  'fbd',
+  'program',
+)
+input.data.variable = fbd.interface.variables.find(v => v.name === 'enable')
+output.data.variable = fbd.interface.variables.find(v => v.name === 'done')
+const { addEdge } = upstream('@xyflow/react')
+fbd.body.value.rung.nodes = [input, output]
+fbd.body.value.rung.edges = addEdge({
+  id: 'native-fbd-edge',
+  source: input.id, sourceHandle: input.data.handles[0].id,
+  target: output.id, targetHandle: output.data.handles[0].id,
+}, [])
+const fbdSource = serializePouToText(fbd)
+const fbdGraph = parser.parseGraphicalPouFromString(fbdSource, 'fbd', 'program').body.value
 process.stdout.write(JSON.stringify({
-  source, graph: reparsed.body.value,
+  source, graph: reparsed.body.value, fbdSource, fbdGraph,
   input: input.data.handles, output: output.data.handles,
 }))

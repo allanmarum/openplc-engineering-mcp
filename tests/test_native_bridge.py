@@ -132,6 +132,8 @@ def test_native_graphical_factories(native_graphical_probe: dict) -> None:
     assert {node["type"] for node in rung["nodes"]} >= {"contact", "coil"}
     assert [handle["type"] for handle in native_graphical_probe["input"]] == ["source"]
     assert [handle["type"] for handle in native_graphical_probe["output"]] == ["target"]
+    assert len(native_graphical_probe["fbdGraph"]["rung"]["nodes"]) == 2
+    assert len(native_graphical_probe["fbdGraph"]["rung"]["edges"]) == 1
 
 
 def test_native_ladder_factory_compiles(
@@ -176,3 +178,67 @@ def test_native_parser_cache_is_bounded_and_isolates_results(monkeypatch: pytest
         assert len(native_bridge._CACHE) == 2
         assert invoke_native("parse_variables", source)[0]["name"] == "cachedVariable"
         assert run.call_count == 4
+
+def test_native_optional_library_signature(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import shutil
+
+    from openplc_engineering_mcp.openplc.native_catalog import installed_library_details
+
+    root, _ = native_bridge._configuration()
+    shutil.copyfile(root / "node_modules/strucpp/libs/oscat-basic.stlib", tmp_path / "oscat.stlib")
+    monkeypatch.setenv("OPENPLC_MCP_LIBRARY_ROOTS", str(tmp_path))
+    result = installed_library_details("oscat-basic", "335.0.0")
+    assert result["signatures"] == "available", result
+    assert result["installed_version"] == "335.0.0"
+    assert result["pous"]
+    unavailable = "missing_or_ambiguous_installed_archive"
+    assert installed_library_details("oscat-basic", "missing")["signatures"] == unavailable
+    shutil.copyfile(tmp_path / "oscat.stlib", tmp_path / "duplicate.stlib")
+    assert installed_library_details("oscat-basic", "335.0.0")["signatures"] == unavailable
+
+
+def test_native_fbd_factory_compiles(
+    native_graphical_probe: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import shutil
+
+    from openplc_engineering_mcp.openplc.compiler import compile_project
+    from openplc_engineering_mcp.openplc.lifecycle import create_project
+
+    if not shutil.which("openplc-cli"):
+        pytest.skip("native compiler required")
+    monkeypatch.setenv("OPENPLC_MCP_WORKSPACE_ROOTS", str(tmp_path))
+    project = Path(create_project("NativeFbdProbe", str(tmp_path), language="fbd")["path"])
+    configuration_path = project / "devices/configuration.json"
+    configuration = json.loads(configuration_path.read_text())
+    configuration["deviceBoard"] = "OpenPLC Runtime v4"
+    configuration_path.write_text(json.dumps(configuration))
+    (project / "pous/programs/main.fbd").write_text(native_graphical_probe["fbdSource"])
+    result = compile_project(str(project))
+    assert result["success"], result
+
+    import subprocess
+
+    root, node = native_bridge._configuration()
+    snapshot = {
+        "projectJson": (project / "project.json").read_text(),
+        "deviceConfig": configuration_path.read_text(),
+        "pinMapping": (project / "devices/pin-mapping.json").read_text(),
+        "pouFiles": [{
+            "relativePath": "pous/programs/main.fbd",
+            "content": native_graphical_probe["fbdSource"],
+        }],
+        "serverFiles": [], "remoteDeviceFiles": [], "dataTypeFiles": [],
+        "hmiFiles": [], "libraryManifest": "",
+    }
+    loaded = subprocess.run(
+        [node, str(ROOT / "tests/native_project_probe.cjs"), str(root)],
+        cwd=root, env=native_bridge._environment(), input=json.dumps(snapshot),
+        capture_output=True, encoding="utf-8", timeout=30, check=True,
+    )
+    model = json.loads(loaded.stdout)
+    assert model["name"] == "NativeFbdProbe"
+    assert model["pous"] == [{"name": "main", "language": "fbd"}]
+    expected = json.loads((project / "project.json").read_text())["data"]["configuration"]["resource"]
+    assert model["tasks"] == expected["tasks"]
+    assert model["instances"] == expected["instances"]
