@@ -426,7 +426,7 @@ def get_supported_languages() -> SupportedLanguagesResult:
             compilation_notes=(
                 "IL bodies are emitted into the ST stream before STruC++ compilation."
             ),
-            unsupported_reasons=["D3 draft: POU creation and selected field edits only; full lifecycle is incomplete."],
+            unsupported_reasons=["D3 draft: creation and field edits only; lifecycle incomplete."],
             evidence=_TEXTUAL_EVIDENCE,
         ),
         _language(
@@ -444,7 +444,7 @@ def get_supported_languages() -> SupportedLanguagesResult:
             mcp_mutation="partial",
             cli_create="supported",
             compilation_notes="LD rung graphs are transpiled to ST before STruC++.",
-            unsupported_reasons=["D3 draft: POU creation and selected field edits only; full lifecycle is incomplete."],
+            unsupported_reasons=["D3 draft: creation and field edits only; lifecycle incomplete."],
             evidence=_GRAPHICAL_EVIDENCE,
         ),
         _language(
@@ -462,7 +462,7 @@ def get_supported_languages() -> SupportedLanguagesResult:
             mcp_mutation="partial",
             cli_create="supported",
             compilation_notes="FBD graphs are transpiled to ST before STruC++.",
-            unsupported_reasons=["D3 draft: POU creation and selected field edits only; full lifecycle is incomplete."],
+            unsupported_reasons=["D3 draft: creation and field edits only; lifecycle incomplete."],
             evidence=_GRAPHICAL_EVIDENCE,
         ),
         _language(
@@ -571,7 +571,7 @@ def get_supported_languages() -> SupportedLanguagesResult:
             "Compilation lowers ST/IL/LD/FBD/Python/C++ toward ST → STruC++; source-language "
             "capability does not imply an independent compiler frontend.",
             "Runtime behavioral qualification is NOT_YET_QUALIFIED for this offline feature.",
-            "D3 draft adds guarded creation and field edits; full graphical mutation and lifecycle remain incomplete.",
+            "D3 draft: guarded creation and field edits; graphical mutation and lifecycle incomplete.",
             "SFC is recognized as an upstream identifier but is not a supported current-format "
             "POU body for load, save, MCP inspection, or real compilation.",
         ],
