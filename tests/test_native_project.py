@@ -6,6 +6,8 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
+from openplc_engineering_mcp.openplc import native_project
+from openplc_engineering_mcp.openplc.native_project import capture_native_project, inspect_native_project
 from openplc_engineering_mcp.openplc.overview import get_project_overview
 from openplc_engineering_mcp.openplc.project import validate_project
 from openplc_engineering_mcp.openplc.references import find_references
@@ -48,6 +50,71 @@ def test_native_project_and_structural_reference_evidence(project: Path) -> None
         {"kind": "pou-variable", "container": "main", "variableName": "state"}
     ]
     assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+
+def test_native_project_model_projection_and_revision(project: Path) -> None:
+    first = inspect_native_project(str(project), include_model=True)
+    assert not first["warnings"]
+    model = first["model"]
+    assert model["pous"][0]["name"] == "main"
+    assert model["pous"][0]["interface"]["variables"][0]["name"] == "state"
+    assert model["dataTypes"][0]["name"] == "MotorState"
+    assert model["resource"]["tasks"] == []
+    assert model["resource"]["instances"] == []
+    assert model["resource"]["globalVariables"] == []
+    assert model["globalVariableLists"] == []
+    assert model["libraries"] == []
+    assert model["servers"] == []
+    assert model["remoteDevices"] == []
+    assert isinstance(model["deviceConfiguration"], dict)
+    assert model["devicePinMapping"] == {}
+    assert first["root"] == str(project)
+    assert first["content_hash"] == validate_project(str(project))["content_hash"]
+    assert "model" not in inspect_native_project(str(project))
+    assert first["snapshot_hash"] == capture_native_project(str(project)).snapshot_hash
+
+    source = project / "pous/programs/main.st"
+    source.write_text(source.read_text().replace("state := Off", "state := On"))
+    second = inspect_native_project(str(project), include_model=True)
+    assert second["content_hash"] == first["content_hash"]
+    assert second["snapshot_hash"] != first["snapshot_hash"]
+    assert "state := On" in second["model"]["pous"][0]["body"]["value"]
+
+
+def test_native_snapshot_limits_metadata_before_parser(
+    project: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(native_project, "_LIMIT", 32)
+    with pytest.raises(ToolError, match="snapshot exceeds the size limit"):
+        capture_native_project(str(project))
+    with pytest.raises(ToolError, match="snapshot exceeds the size limit"):
+        validate_project(str(project), native_model=True)
+
+
+def test_native_snapshot_rejects_change_during_bridge(
+    project: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def changed(*args: object, **kwargs: object) -> dict[str, object]:
+        (project / "pous/programs/new.st").write_text("PROGRAM new\\nEND_PROGRAM\\n")
+        return {"warnings": [], "summary": {}}
+
+    monkeypatch.setattr(native_project, "invoke_native", changed)
+    with pytest.raises(ToolError, match="Project changed during native model inspection"):
+        inspect_native_project(str(project))
+
+
+@pytest.mark.parametrize("response", [
+    {},
+    {"warnings": [123]},
+    {"warnings": []},
+    {"warnings": [], "summary": {}, "model": {}},
+])
+def test_native_project_rejects_incomplete_bridge_response(
+    project: Path, monkeypatch: pytest.MonkeyPatch, response: dict[str, object],
+) -> None:
+    monkeypatch.setattr(native_project, "invoke_native", lambda *args, **kwargs: response)
+    with pytest.raises(ToolError, match="Invalid native|Incomplete native"):
+        inspect_native_project(str(project), include_model=True)
 
 
 def test_native_project_rejects_duplicate_pous(project: Path) -> None:

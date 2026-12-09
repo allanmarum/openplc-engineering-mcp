@@ -53,6 +53,21 @@ def load_project_snapshot(
     Raises:
         ToolError: If the project path or project.json is invalid.
     """
+    root = resolve_project_root(project_path)
+    project_file = root / "project.json"
+    if not project_file.is_file() or not is_contained(root, project_file):
+        raise ToolError(f'OpenPLC project not recognized: "{root}" does not contain project.json')
+
+    try:
+        raw = project_file.read_bytes()
+    except OSError as exc:
+        raise ToolError(f"Could not read project.json: {exc}") from exc
+    name, project_type, document = parse_project_metadata(raw)
+    return root, name, project_type, document, raw
+
+
+def resolve_project_root(project_path: str) -> Path:
+    """Resolve and validate the directory without reading engineering files."""
     if not project_path.strip():
         raise ToolError("project_path must not be empty")
 
@@ -61,15 +76,14 @@ def load_project_snapshot(
         raise ToolError(f'Project path does not exist: "{root}"')
     if not root.is_dir():
         raise ToolError(f'Project path is not a directory: "{root}"')
+    return root
 
-    project_file = root / "project.json"
-    if not project_file.is_file() or not is_contained(root, project_file):
-        raise ToolError(f'OpenPLC project not recognized: "{root}" does not contain project.json')
 
+def parse_project_metadata(raw: bytes) -> tuple[str, ProjectType, dict[str, object]]:
+    """Validate metadata from already captured bytes, without reopening the file."""
     try:
-        raw = project_file.read_bytes()
         content = raw.decode("utf-8")
-    except (OSError, UnicodeError) as exc:
+    except UnicodeError as exc:
         raise ToolError(f"Could not read project.json: {exc}") from exc
 
     try:
@@ -91,7 +105,7 @@ def load_project_snapshot(
     if not isinstance(project_type, str) or project_type not in _PROJECT_TYPES:
         raise ToolError("OpenPLC project not recognized: unsupported project.json meta.type")
 
-    return root, name, cast(ProjectType, project_type), cast(dict[str, object], project), raw
+    return name, cast(ProjectType, project_type), cast(dict[str, object], project)
 
 
 def load_project(project_path: str) -> tuple[Path, str, ProjectType]:
@@ -168,18 +182,18 @@ def metadata_content_hash(project_raw: bytes, library_raw: bytes | None) -> str:
 
 def validate_project(project_path: str, native_model: bool = False) -> ProjectValidation:
     """Check shallow preconditions or explicitly validate the native project model."""
-    root, name, project_type, _, raw = load_project_snapshot(project_path)
     if native_model:
         from openplc_engineering_mcp.openplc.native_project import inspect_native_project
 
         result = inspect_native_project(project_path)
         warnings = result["warnings"]
-        if recovery_required(root):
+        if recovery_required(Path(result["root"])):
             warnings.append(f"Project recovery required: inspect {RECOVERY_RECORD}")
         return {
             "valid": not warnings, "name": result["name"], "type": result["type"],
             "warnings": warnings, "content_hash": result["content_hash"],
         }
+    root, name, project_type, _, raw = load_project_snapshot(project_path)
     return {
         "valid": True,
         "name": name,

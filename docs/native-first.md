@@ -176,8 +176,20 @@ reference index. Neither search matches nor a successful native analysis
 alone prove a unique binding of every same-named variable. No reference
 rewrite or deletion is authorized by this optional evidence.
 
-The snapshot is limited to 3 MiB of recognized files and the bridge's 8 MiB
-request bound. This is not an atomic multi-process filesystem snapshot.
+The shared private `capture_native_project` service collects a bounded,
+immutable byte snapshot and validates metadata from those same bytes. Its
+full engineering snapshot hash frames sorted relative paths and file content;
+it is distinct from the existing public metadata-only revision token.
+`inspect_native_project(..., include_model=True)` additionally exposes the
+native POU, datatype, resource, GVL, library, server, remote-device and device
+configuration data to future Python domain projections. The detailed model is
+not exposed by existing public tools. Incomplete native responses are rejected;
+parser warnings suppress the detailed projection. Existing shallow inspection
+and opt-in public native evidence semantics remain unchanged.
+
+The snapshot is limited to 3 MiB of recognized files, including project.json,
+and the bridge's 8 MiB request bound. This is not an atomic multi-process
+filesystem snapshot.
 Native search and analysis evidence are capped at 250 returned entries per
 collection. Full mixed-language semantic resolution and online operations
 are not claimed.

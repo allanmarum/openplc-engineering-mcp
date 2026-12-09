@@ -52,7 +52,7 @@ function semanticEvidence(upstream, raw, data, query, limit) {
 }
 
 function inspectProject(upstream, request) {
-  const { raw, expected, name, type } = JSON.parse(request.source)
+  const { raw, expected, name, type, includeModel = false } = JSON.parse(request.source)
   const parsed = upstream('./src/backend/shared/utils/parse-project-files')
     .parseRawProjectFiles({ ...raw, projectPath: '/native-model' })
   const warnings = [...(parsed.fatalErrors || []), ...(parsed.warnings || [])]
@@ -64,6 +64,9 @@ function inspectProject(upstream, request) {
     warnings.push('Native parser omitted device or server files')
   }
   if (parsed.meta.name !== name || parsed.meta.type !== type) warnings.push('Native metadata mismatch')
+  if (parsed.projectData.dataTypes.length !== raw.dataTypeFiles.length) {
+    warnings.push('Native parser omitted or deduplicated data type files')
+  }
   const pous = parsed.projectData.pous
   if (pous.length !== expected.length) warnings.push('Native parser omitted or deduplicated POU files')
   for (const e of expected) {
@@ -102,7 +105,22 @@ function inspectProject(upstream, request) {
       mapping_count: (parsed.devicePinMapping?.[board] || []).length,
     },
   }
-  if (!request.query) return { warnings, summary }
+  const projection = { warnings, summary }
+  if (includeModel) {
+    // Preserve native field names and values. Public MCP domain mapping belongs in Python.
+    projection.model = {
+      pous: data.pous,
+      dataTypes: data.dataTypes,
+      resource,
+      globalVariableLists: data.globalVariableLists || [],
+      libraries: data.libraries || [],
+      servers: data.servers || [],
+      remoteDevices: data.remoteDevices || [],
+      deviceConfiguration: parsed.deviceConfiguration,
+      devicePinMapping: parsed.devicePinMapping,
+    }
+  }
+  if (!request.query) return projection
   const search = upstream('./src/frontend/utils/PLC/project-search').searchProject
   const result = search(data, request.query, {
     caseSensitive: false, regularExpression: false, elementFilters: [],
@@ -131,7 +149,7 @@ function inspectProject(upstream, request) {
     evidence.truncated ||= impact.byPou.size > limit
   }
   evidence.semantic = semanticEvidence(upstream, raw, data, request.query, limit)
-  return { warnings, summary, evidence }
+  return { ...projection, evidence }
 }
 
 module.exports = { inspectProject }

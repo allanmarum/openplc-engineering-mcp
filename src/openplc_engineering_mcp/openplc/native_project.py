@@ -1,8 +1,12 @@
 """Strict, read-only snapshot integration with the pinned Editor parser and store."""
 
+import hashlib
 import json
 import os
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -10,11 +14,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 from openplc_engineering_mcp.openplc.native_bridge import invoke_native
 from openplc_engineering_mcp.openplc.pou_source import split_source
 from openplc_engineering_mcp.openplc.project import (
+    ProjectType,
     is_contained,
     list_source_files,
-    load_project_snapshot,
     metadata_content_hash,
+    parse_project_metadata,
     recognized_project_files,
+    resolve_project_root,
 )
 
 _FOLDERS = {"programs": "program", "function-blocks": "function-block", "functions": "function"}
@@ -59,21 +65,59 @@ def _snapshot(root: Path) -> dict[str, bytes]:
     return files
 
 
-def inspect_native_project(
-    project_path: str, *, query: str = "", kind: str = ""
-) -> dict[str, Any]:
-    """Parse an exact, bounded snapshot; reject incomplete or lossy native models."""
-    root, name, project_type, document, metadata = load_project_snapshot(project_path)
+@dataclass(frozen=True)
+class NativeProjectSnapshot:
+    """A bounded byte snapshot, shared by native model projections and verification."""
+
+    root: Path
+    name: str
+    project_type: ProjectType
+    files: Mapping[str, bytes]
+
+    @property
+    def content_hash(self) -> str:
+        """Preserve the public metadata-only optimistic-concurrency token."""
+        return metadata_content_hash(
+            self.files["project.json"],
+            self.files.get("library.json") if self.project_type == "plc-library" else None,
+        )
+
+    @property
+    def snapshot_hash(self) -> str:
+        """Private full engineering revision; framed paths and bytes avoid ambiguity."""
+        digest = hashlib.sha256(b"openplc-mcp-native-snapshot-v1\\0")
+        for path, content in sorted(self.files.items()):
+            encoded = path.encode("utf-8")
+            digest.update(len(encoded).to_bytes(8, "big"))
+            digest.update(encoded)
+            digest.update(len(content).to_bytes(8, "big"))
+            digest.update(content)
+        return "sha256:" + digest.hexdigest()
+
+    def verify_current(self) -> None:
+        if self.files != _snapshot(self.root):
+            raise ToolError("Project changed during native model inspection")
+
+
+def capture_native_project(project_path: str) -> NativeProjectSnapshot:
+    """Read metadata from the same bounded snapshot passed to the native parser."""
+    root = resolve_project_root(project_path)
     files = _snapshot(root)
-    if files.get("project.json") != metadata:
-        raise ToolError("Project metadata changed during native snapshot")
+    if "project.json" not in files:
+        raise ToolError(f'OpenPLC project not recognized: "{root}" does not contain project.json')
+    name, project_type, document = parse_project_metadata(files["project.json"])
     data = document.get("data")
     if isinstance(data, dict) and (
         "configurations" in data or data.get("pous") or data.get("dataTypes")
     ):
         raise ToolError("Unsupported legacy project format; migrate embedded project artifacts first")
+    return NativeProjectSnapshot(root, name, project_type, MappingProxyType(files))
+
+
+def _native_payload(snapshot: NativeProjectSnapshot, *, include_model: bool) -> str:
+    """Prepare native parser inputs and independent persisted POU identity/body checks."""
     try:
-        text = {key: value.decode("utf-8") for key, value in files.items()}
+        text = {key: value.decode("utf-8") for key, value in snapshot.files.items()}
         for key, value in text.items():
             if key.endswith(".json") and not isinstance(json.loads(value), dict):
                 raise ToolError(f"Expected a JSON object in {key}")
@@ -112,19 +156,62 @@ def inspect_native_project(
                 "name": path.stem, "kind": pou_kind, "language": language,
                 "body": body, "returnType": source.return_type,
             })
-        payload = json.dumps({"raw": raw, "expected": expected, "name": name, "type": project_type})
+        return json.dumps({
+            "raw": raw, "expected": expected, "name": snapshot.name, "type": snapshot.project_type,
+            "includeModel": include_model,
+        })
     except (UnicodeError, ValueError) as exc:
         raise ToolError(f"Invalid native project snapshot: {exc}") from exc
-    result = invoke_native("project_model", payload, query=query, kind=kind)
-    if files != _snapshot(root):
-        raise ToolError("Project changed during native model inspection")
-    if not isinstance(result, dict) or not isinstance(result.get("warnings"), list):
+
+
+def _validate_result(result: Any, *, query: str, include_model: bool) -> dict[str, Any]:
+    """Reject missing or ill-shaped bridge projections before consumers can use them."""
+    if not isinstance(result, dict):
         raise ToolError("Invalid native project model result")
-    result["name"] = name
-    result["type"] = project_type
-    result["content_hash"] = metadata_content_hash(
-        metadata, files.get("library.json") if project_type == "plc-library" else None
-    )
+    warnings = result.get("warnings")
+    if not isinstance(warnings, list) or not all(isinstance(item, str) for item in warnings):
+        raise ToolError("Invalid native project model warnings")
+    if warnings:
+        # A partial model must never be treated as an authoritative projection.
+        return {"warnings": warnings}
+    required = ["summary"]
+    if query:
+        required.append("evidence")
+    if include_model:
+        required.append("model")
+    if any(not isinstance(result.get(key), dict) for key in required):
+        raise ToolError("Incomplete native project model result")
+    if include_model:
+        model = result["model"]
+        arrays = ("pous", "dataTypes", "globalVariableLists", "libraries", "servers", "remoteDevices")
+        if any(not isinstance(model.get(key), list) for key in arrays):
+            raise ToolError("Invalid native engineering model collections")
+        resource = model.get("resource")
+        if not isinstance(resource, dict) or any(
+            not isinstance(resource.get(key), list) for key in ("tasks", "instances", "globalVariables")
+        ):
+            raise ToolError("Invalid native engineering resource")
+        if not isinstance(model.get("deviceConfiguration"), dict) or not isinstance(
+            model.get("devicePinMapping"), dict
+        ):
+            raise ToolError("Invalid native device configuration")
+    return result
+
+
+def inspect_native_project(
+    project_path: str, *, query: str = "", kind: str = "", include_model: bool = False
+) -> dict[str, Any]:
+    """Return a verified native projection; detailed model data is private and opt-in."""
+    snapshot = capture_native_project(project_path)
+    payload = _native_payload(snapshot, include_model=include_model)
+    result = invoke_native("project_model", payload, query=query, kind=kind)
+    snapshot.verify_current()
+    result = _validate_result(result, query=query, include_model=include_model)
+    result["name"] = snapshot.name
+    result["type"] = snapshot.project_type
+    result["root"] = str(snapshot.root)
+    result["content_hash"] = snapshot.content_hash
+    result["snapshot_hash"] = snapshot.snapshot_hash
     if isinstance(result.get("summary"), dict):
-        result["summary"]["files"] = sorted(files)
+        result["summary"]["files"] = sorted(snapshot.files)
     return result
