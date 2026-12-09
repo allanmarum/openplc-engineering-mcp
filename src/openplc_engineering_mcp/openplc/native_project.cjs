@@ -116,6 +116,7 @@ function inspectCallBindings(upstream, request) {
     // In particular := inside a call could bind a VAR_IN_OUT parameter.
     // Keep such argument expressions visible as role-incomplete references.
     const roles = new Map()
+    const statementCalls = new Set()
     const markRead = expression => {
       if (!expression) return
       compiler.walkAST(expression, node => {
@@ -130,6 +131,9 @@ function inspectCallBindings(upstream, request) {
     for (const statement of owner.body) {
       compiler.walkAST(statement, node => {
         switch (node.kind) {
+          case 'FunctionCallStatement':
+            statementCalls.add(node.call)
+            break
           case 'AssignmentStatement':
             if (bare(node.target)) roles.set(node.target, 'local_write')
             markRead(node.value)
@@ -153,7 +157,10 @@ function inspectCallBindings(upstream, request) {
       compiler.walkAST(statement, node => {
         if (bare(node) && node.resolvedType) {
           const symbol = local(node.name)
-          if (symbol) add(roles.get(node) || 'local_reference', symbol.name, node)
+          if (symbol && !symbol.declaration.type.isReference &&
+              symbol.declaration.type.referenceKind === 'none') {
+            add(roles.get(node) || 'local_reference', symbol.name, node)
+          }
           return
         }
         if (node.kind !== 'FunctionCallExpression' || node.instance ||
@@ -164,7 +171,8 @@ function inspectCallBindings(upstream, request) {
           // Mirror only the bare instance case of the native analyzer's
           // instanceCallSignature. Arrays, references, program instances,
           // inherited and external/library FB types remain outside this proof.
-          if (instance.kind !== 'variable' || type.arrayDimensions || type.elementTypeName ||
+          if (!statementCalls.has(node) || instance.kind !== 'variable' ||
+              type.arrayDimensions || type.elementTypeName ||
               type.isReference || type.referenceKind !== 'none' || type.inlineDefinition ||
               symbolTables.lookupFunction(node.functionName)) return
           const fb = symbolTables.lookupFunctionBlock(type.name)

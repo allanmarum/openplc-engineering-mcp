@@ -341,7 +341,7 @@ def _body_call_position(
 
 
 def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
-    """Read-only scoped analyzer; failures are incomplete evidence, never absence."""
+    """Read-only scoped reference analyzer; failures are incomplete evidence, never absence."""
     try:
         snapshot = capture_native_project(project_path)
         payload = _native_payload(snapshot, include_model=False)
@@ -394,8 +394,10 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                         or target_path.stem != target["name"] or target_path.suffix.lower() != ".st"):
                     raise ToolError("Invalid native FB declaration identity")
                 target_name = target["name"]
-            scoped.add(NativeScopedSite(path, position[1], position[2], name, cast(ScopedKind, kind), target_name))
-        ordered = tuple(sorted(scoped, key=lambda x: (x.path, x.line, x.column, x.kind, x.name)))
+            scoped.add(NativeScopedSite(
+                path, position[1], position[2], name, cast(ScopedKind, kind), target_name,
+            ))
+        ordered = tuple(sorted(scoped, key=lambda x: (x.path, x.line, x.column, x.kind, x.name, x.target or "")))
         return NativeCallEvidence(snapshot, frozenset(sites), "analyzed: " + result["reason"], ordered)
     except (ToolError, UnicodeError):
         return NativeCallEvidence(

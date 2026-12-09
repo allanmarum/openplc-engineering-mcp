@@ -18,8 +18,8 @@ from openplc_engineering_mcp.openplc.native_project import (
     NativeScopedSite,
     inspect_native_call_sites,
 )
-from openplc_engineering_mcp.openplc.pous import PouInfo, list_pous, read_pou
-from openplc_engineering_mcp.openplc.project import load_project_document
+from openplc_engineering_mcp.openplc.pous import PouInfo, _find_pou_matches, list_pous, read_pou
+from openplc_engineering_mcp.openplc.project import load_project_document, resolve_project_root
 from openplc_engineering_mcp.openplc.variables import list_global_variables, list_variables
 
 ReferenceKind = Literal[
@@ -762,13 +762,13 @@ def _native_fb_sites(
 
 
 def _local_target(
-    project_path: str, pous: list[PouInfo], name: str, limitations: list[str]
+    project_path: str, name: str, limitations: list[str]
 ) -> tuple[PouInfo, str, ResolutionStatus] | None:
     """Resolve an explicit POU.Variable identity from the native declaration reader."""
     owner_name, separator, variable_name = name.partition(".")
     if not separator or not variable_name or "." in variable_name:
         return None
-    owners = [p for p in pous if _casefold_equal(p["name"], owner_name)]
+    owners = _find_pou_matches(resolve_project_root(project_path), owner_name)
     if not owners:
         return None
     if len(owners) != 1:
@@ -791,7 +791,7 @@ def _local_target(
 
 def _qualify_local_site(
     site: ReferenceSite, bindings: list[NativeScopedSite], variable_name: str,
-    resolution: ResolutionStatus,
+    resolution: ResolutionStatus, index: SymbolIndex,
 ) -> None:
     if site["pou_language"] in ("python", "cpp"):
         site["resolution"] = "unsupported"
@@ -803,6 +803,11 @@ def _qualify_local_site(
                 _casefold_equal(binding.name, variable_name)
             ):
                 continue
+            if binding.kind == "fb_instance" and (
+                binding.target is None or _candidates_for(index, binding.target) != ["pou"]
+            ):
+                site["notes"] = ["Native local declaration identified; FB type identity is not unique."]
+                return
             if binding.kind == "local_reference":
                 site["kind"] = "unresolved"
                 site["notes"] = ["Native local declaration binding confirmed; access role is incomplete."]
@@ -816,7 +821,9 @@ def _qualify_local_site(
             if binding.kind == "fb_instance":
                 site["notes"].append(f'Native project FB type: "{binding.target}".')
             return
-    site["notes"].append("Candidate: scoped variable occurrence without qualified native binding and access role.")
+    site["notes"].append(
+        "Candidate: scoped variable occurrence without qualified native binding and access role."
+    )
 
 
 def find_references(
@@ -850,7 +857,8 @@ def find_references(
         raise ToolError('pou_name is required when direction is "outgoing" or "both"')
 
     limitations: list[str] = [
-        "Scoped ST calls and local variable references use native semantic evidence; other sites are candidates.",
+        "Scoped ST calls and local variable references use native semantic evidence; "
+        "other sites are candidates.",
         "Python and C++ dynamic references are classified unsupported/unresolved.",
         "Library-provided symbols without installed .stlib signatures resolve only when the "
         "name matches a project or built-in identifier.",
@@ -866,7 +874,7 @@ def find_references(
     target_case = symbol_name.strip()
     target_resolution, candidates, target_canonical = _resolve_target(index, target_case, symbol_kind)
     local_target = (
-        _local_target(project_path, pous, target_case, limitations)
+        _local_target(project_path, target_case, limitations)
         if symbol_kind in (None, "local_variable") else None
     )
     if local_target is not None:
@@ -875,7 +883,9 @@ def find_references(
             candidates = sorted({*candidates, "local_variable"})
             target_resolution = "ambiguous"
             local_target = None
-            limitations.append("POU variable and project symbol share this qualified name; specify symbol_kind.")
+            limitations.append(
+                "POU variable and project symbol share this qualified name; specify symbol_kind."
+            )
         else:
             target_resolution, candidates = local_resolution, ["local_variable"]
             target_canonical = f'{owner["name"]}.{variable_name}'
@@ -935,8 +945,10 @@ def find_references(
             )
             for site in graph_sites:
                 if local_target is not None:
-                    _qualify_local_site(site, [], local_target[1], target_resolution)
+                    _qualify_local_site(site, [], local_target[1], target_resolution, index)
                 else:
+                    if target_resolution == "ambiguous":
+                        site["resolution"] = "ambiguous"
                     _qualify_body_site(site, pou["path"], content, target_canonical, index, call_evidence)
             references.extend(graph_sites)
             continue
@@ -951,6 +963,17 @@ def find_references(
         scan_canonical = local_target[1] if local_target is not None else target_canonical
         scoped_bindings = _native_scoped_sites(call_evidence, pou["path"], content) if local_target else []
         for start, end, matched_text in _scan_target_occurrences(body_text, scan_name, scan_canonical):
+            if local_target is not None:
+                classification = _classify_use(blank_trivia(body_text), start, end, language=language)
+                line, column = _offset_to_line_col(body_text, start)
+                local_site: ReferenceSite = {
+                    "pou_name": pou["name"], "pou_language": language, "kind": classification.kind,
+                    "line": line, "column": column, "node_id": None, "rung_id": None,
+                    "scope": "body", "resolution": "unresolved", "notes": list(classification.notes),
+                }
+                _qualify_local_site(local_site, scoped_bindings, local_target[1], target_resolution, index)
+                references.append(local_site)
+                continue
             site = _refine_textual_site(
                 pou_name=pou["name"],
                 language=language,
@@ -965,10 +988,7 @@ def find_references(
                 local_names=local_names,
                 symbol_kind=symbol_kind,
             )
-            if local_target is not None:
-                _qualify_local_site(site, scoped_bindings, local_target[1], target_resolution)
-            else:
-                _qualify_body_site(site, pou["path"], content, target_canonical, index, call_evidence)
+            _qualify_body_site(site, pou["path"], content, target_canonical, index, call_evidence)
             references.append(site)
 
     if skipped:
@@ -1110,7 +1130,14 @@ def _dependency_edges_for_names(
 
     # An indirect FB call is a dependency on its native declared type, even
     # when the type name never appears in the body. Keep declaration edges too.
-    for name in sorted(names, key=lambda item: (item.casefold(), item)):
+    requested = {name.casefold(): name for name in sorted(names)}
+    fb_targets = {
+        binding.target for binding in _native_scoped_sites(call_evidence, source["path"], content)
+        if binding.kind == "fb_instance" and binding.target is not None
+        and binding.target.casefold() in requested
+    }
+    for target in sorted(fb_targets, key=str.casefold):
+        name = requested[target.casefold()]
         for site in _native_fb_sites(call_evidence, source, content, name, index):
             edges.append({"source": source["name"], "target": name, "kind": "call", "site": site})
 

@@ -433,7 +433,9 @@ def test_native_fb_instance_and_scoped_variable_binding(project: Path) -> None:
     forward = get_dependencies(str(project), "main")
     reverse = get_dependencies(str(project), "DriveBlock")
     calls = [e for e in forward["dependencies"] if e["target"] == "DriveBlock" and e["kind"] == "call"]
-    assert calls == [e for e in reverse["reverse_dependencies"] if e["source"] == "main" and e["kind"] == "call"]
+    assert calls == [
+        e for e in reverse["reverse_dependencies"] if e["source"] == "main" and e["kind"] == "call"
+    ]
     assert calls[0]["site"] == fb["references"][0]
     assert any(e["target"] == "DriveBlock" and e["kind"] == "type" for e in forward["dependencies"])
     assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
@@ -444,3 +446,28 @@ def test_native_fb_instance_and_scoped_variable_binding(project: Path) -> None:
     assert broken["references"] and all(s["resolution"] == "unresolved" for s in broken["references"])
     assert broken["completeness"] == "partial"
     assert not find_references(str(project), "DriveBlock")["references"]
+
+
+
+def test_native_fb_binding_is_scoped_to_owning_declaration(project: Path) -> None:
+    blocks = project / "pous/function-blocks"
+    blocks.mkdir()
+    (blocks / "Worker.st").write_text("FUNCTION_BLOCK Worker\nEND_FUNCTION_BLOCK\n")
+    (blocks / "Controller.st").write_text(
+        "FUNCTION_BLOCK Controller\nVAR\n    instance : Worker;\nEND_VAR\n"
+        "instance();\nEND_FUNCTION_BLOCK\n"
+    )
+    (project / "pous/programs/main.st").write_text(
+        "PROGRAM main\nVAR\n    instance : INT;\nEND_VAR\n"
+        "instance := instance + 1;\nEND_PROGRAM\n"
+    )
+    result = find_references(str(project), "Worker")
+    assert [(s["pou_name"], s["kind"], s["resolution"]) for s in result["references"]] == [
+        ("Controller", "call", "resolved"),
+    ], result
+    assert [(s["kind"], s["resolution"]) for s in
+            find_references(str(project), "Controller.instance")["references"]] == [("call", "resolved")]
+    assert [(s["kind"], s["resolution"]) for s in
+            find_references(str(project), "main.instance")["references"]] == [
+        ("write", "resolved"), ("read", "resolved"),
+    ]

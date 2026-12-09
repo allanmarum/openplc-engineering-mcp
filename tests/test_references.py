@@ -998,3 +998,21 @@ def test_scoped_local_candidates_in_externally_configured_project(tmp_path: Path
     assert [(site["pou_name"], site["kind"], site["resolution"])
             for site in result["references"]] == [("MAIN", "call", "unresolved")]
     assert result["completeness"] == "partial"
+
+
+
+def test_scoped_local_gvl_collision_requires_kind(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    (project / "pous/programs/Plant.st").write_text(
+        "PROGRAM Plant\nVAR\n    SharedFlag : BOOL;\nEND_VAR\n"
+        "SharedFlag := TRUE;\nEND_PROGRAM\n"
+    )
+    ambiguous = find_references(str(project), "Plant.SharedFlag")
+    assert ambiguous["target"]["resolution"] == "ambiguous"
+    assert ambiguous["target"]["candidates"] == "global_variable,local_variable"
+    assert all(site["resolution"] != "resolved" for site in ambiguous["references"])
+    local = find_references(str(project), "Plant.SharedFlag", symbol_kind="local_variable")
+    assert local["target"]["resolution"] == "resolved"
+    assert [(site["pou_name"], site["kind"], site["resolution"]) for site in local["references"]] == [
+        ("Plant", "write", "unresolved"),
+    ]
