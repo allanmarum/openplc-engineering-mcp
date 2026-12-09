@@ -262,7 +262,8 @@ def find_references(
     pou_name). direction=outgoing lists sites inside pou_name that mention the
     symbol. direction=both lists each site once across the project. line/column
     are 1-based against read_pou body_text. Uncertainty is scoped to the queried
-    symbol; Python/C++ dynamic references are unsupported rather than proven.
+    symbol; POU.Variable selects an explicitly scoped local declaration.
+    Python/C++ dynamic references are unsupported rather than proven.
     native_evidence=True adds whole-project Editor search, structural impacts and
     ST-only compiler analysis evidence without promoting candidates to proven bindings.
     """
@@ -280,8 +281,8 @@ def find_references(
 def get_dependencies(project_path: str, pou_name: str) -> GetDependenciesResult:
     """Return outgoing and incoming project-level dependencies for one POU.
 
-    Only proven project-symbol relationships are reported. Python/C++ lexical
-    occurrences are never treated as dependencies in either direction.
+    Qualified and candidate project-symbol relationships are distinguished by
+    site resolution. Python/C++ lexical occurrences are excluded.
     """
     return inspect_get_dependencies(project_path, pou_name)
 

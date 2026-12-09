@@ -388,3 +388,59 @@ def test_native_call_coordinates_and_error_fallback(project: Path) -> None:
     assert calls[0]["resolution"] == "unresolved"
     assert any(note.startswith("Candidate:") for note in calls[0]["notes"])
     assert result["completeness"] == "partial"
+
+
+
+def test_native_fb_instance_and_scoped_variable_binding(project: Path) -> None:
+    blocks = project / "pous/function-blocks"
+    blocks.mkdir()
+    (blocks / "DriveBlock.st").write_text(
+        "FUNCTION_BLOCK DriveBlock\nVAR_INPUT\n    Enable : BOOL;\nEND_VAR\n"
+        "VAR_OUTPUT\n    Running : BOOL;\nEND_VAR\nRunning := Enable;\nEND_FUNCTION_BLOCK\n"
+    )
+    main = project / "pous/programs/main.st"
+    main.write_text(
+        "PROGRAM main\nVAR\n    drive : DriveBlock;\n    count : INT;\n    ready : BOOL;\nEND_VAR\n"
+        "count := count + 1;\nIF ready THEN\n"
+        "    dRiVe(Enable := ready, Running => ready);\nEND_IF;\nEND_PROGRAM\n"
+    )
+    (project / "pous/programs/Other.st").write_text(
+        "PROGRAM Other\nVAR\n    count : INT;\nEND_VAR\ncount := count + 2;\nEND_PROGRAM\n"
+    )
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    fb = find_references(str(project), "driveblock", symbol_kind="pou")
+    assert fb["target"]["resolution"] == "resolved"
+    assert [(s["pou_name"], s["kind"], s["resolution"], s["line"], s["column"])
+            for s in fb["references"]] == [("main", "call", "resolved", 3, 5)], fb
+    assert "instance token" in fb["references"][0]["notes"][1]
+    instance = find_references(str(project), "MAIN.DRIVE")
+    assert instance["target"]["kind"] == "local_variable"
+    assert [(s["kind"], s["resolution"], s["line"], s["column"])
+            for s in instance["references"]] == [("call", "resolved", 3, 5)], instance
+    local = find_references(str(project), "main.count")
+    assert local["target"]["name"] == "main.count"
+    assert [(s["pou_name"], s["kind"], s["resolution"], s["line"], s["column"])
+            for s in local["references"]] == [
+        ("main", "write", "resolved", 1, 1), ("main", "read", "resolved", 1, 10),
+    ], local
+    assert not find_references(
+        str(project), "main.count", direction="outgoing", pou_name="Other",
+    )["references"]
+    ready = find_references(str(project), "main.ready")
+    assert [(s["kind"], s["resolution"]) for s in ready["references"]] == [
+        ("read", "resolved"), ("unresolved", "unresolved"), ("write", "resolved"),
+    ], ready
+    forward = get_dependencies(str(project), "main")
+    reverse = get_dependencies(str(project), "DriveBlock")
+    calls = [e for e in forward["dependencies"] if e["target"] == "DriveBlock" and e["kind"] == "call"]
+    assert calls == [e for e in reverse["reverse_dependencies"] if e["source"] == "main" and e["kind"] == "call"]
+    assert calls[0]["site"] == fb["references"][0]
+    assert any(e["target"] == "DriveBlock" and e["kind"] == "type" for e in forward["dependencies"])
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    # A compilation error in the same project suppresses native binding proof.
+    main.write_text(main.read_text().replace("count := count + 1;", "count := ;"))
+    broken = find_references(str(project), "main.drive")
+    assert broken["references"] and all(s["resolution"] == "unresolved" for s in broken["references"])
+    assert broken["completeness"] == "partial"
+    assert not find_references(str(project), "DriveBlock")["references"]

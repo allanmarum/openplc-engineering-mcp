@@ -364,6 +364,9 @@ def test_rename_function_block_type_declaration(project: Path) -> None:
     )
     path = "pous/programs/Caller.st"
     before = (project / path).read_bytes()
+    with pytest.raises(ToolError, match="referenced by"):
+        delete_pou(str(project), "MotorBlock", created["content_hash"])
+    assert (project / path).read_bytes() == before
     rename_pou(str(project), "MotorBlock", "DriveBlock", created["content_hash"], True,
                {path: caller["content_hash"]})
     assert (project / path).read_bytes() == before.replace(b"MotorBlock", b"DriveBlock")

@@ -418,8 +418,8 @@ Unknown `kinds` values are tool errors. Result `completeness` is `partial` becau
 Input:
 
 - `project_path: str`;
-- `symbol_name: str` — simple or dotted qualified name (for example `Plant.SharedFlag`);
-- `symbol_kind: str | None` — optional disambiguator when names collide;
+- `symbol_name: str` — simple or dotted qualified name (for example `Plant.SharedFlag` or `Main.Count`);
+- `symbol_kind: str | None` — optional disambiguator when names collide; use `local_variable` for an explicit `POU.Variable` identity;
 - `direction: str` — `incoming` (default), `outgoing`, or `both`;
 - `pou_name: str | None` — required for `outgoing`/`both`;
 - `native_evidence: bool = false` — optionally add independent whole-project native evidence.
@@ -446,6 +446,8 @@ Analysis is comment- and string-aware for textual bodies and walks native LD/FBD
 
 By default, a separate scoped STruC++ projection confirms direct calls to unique project-defined Functions from ST Programs and Functions in an error-free, self-contained ST source set. It uses native AST and symbol tables, checks declaration identity and local scope, and maps persisted UTF-16 source positions to exact body-relative coordinates. Other plausible body matches retain their relation kind but use `resolution: unresolved` with a `Candidate:` note; ambiguous and unsupported sites keep their explicit statuses. `Confirmed:` notes identify qualified native call sites. Missing, malformed, mixed-language or externally configured source sets do not establish absence. Structural declaration and task relations are not compiler-availability claims. Static function rename still requires the separate exact-byte/revision and all-occurrence guards; an unqualified call is refused.
 
+An explicit `POU.Variable` name scopes navigation to that POU's native declaration. Unqualified local names retain the project-symbol search behavior. A collision with a GVL-qualified identity is ambiguous unless disambiguated. Direct local FB instance calls now expose a resolved relationship to the project FB type, even when the type name does not occur in the body. The coordinates refer to the **instance token**, not an editable type token. Function Block rename keeps the independent exact declaration/token/revision proof; deletion refuses referenced FBs. Scoped simple variables in ST assignments, control conditions and explicit output associations use the native AST and scope to confirm their access roles. Call arguments without proven direction, complex access chains, arrays, inherited or method calls, program instances, external variables, library FBs and unsupported/malformed projects remain partial; no absence inference is permitted.
+
 When requested, `native_evidence` contains native Editor search candidates, data-type/GVL impact and STruC++ analysis for self-contained ST sources. Native AST locations are 1-based in persisted files (not body-relative). This evidence is independently scoped to the entire native snapshot; AST name matches and type annotations are not binding proof. Analysis errors suppress AST references; unsupported configurations are explicit. See [native model inspection](native-first.md#native-model-inspection).
 
 ## `get_dependencies`
@@ -457,7 +459,7 @@ Input:
 
 Returns `root`, outbound `dependencies`, inbound `reverse_dependencies`, `completeness` (`partial`), and `limitations`. Each edge carries `source`, `target`, `kind`, and a `site` in the same shape as `find_references`.
 
-Outbound and reverse edges use the same resolution rules. Qualified direct calls and structural type/task relations use `resolved`; plausible body relationships that lack native binding proof remain navigable as `unresolved` candidates. An empty partial result is not proof of absence. Python and C++ lexical occurrences are never promoted to proven dependencies in either direction. Reverse edges for a POU use the same body and IEC declaration analysis as outbound edges and require `call` / `instantiate` / `type` / `task_program` kinds. A same-named local variable or an ordinary identifier read is not a proven callable dependency. Structural declarations can establish a type dependency independently of the body language. Task/Program Instance bindings appear as `task_program` edges. Library internals are not expanded.
+Outbound and reverse edges use the same resolution rules. Qualified direct function and FB instance calls and structural type/task relations use `resolved`; plausible body relationships that lack native binding proof remain navigable as `unresolved` candidates. An empty partial result is not proof of absence. Python and C++ lexical occurrences are never promoted to proven dependencies in either direction. Reverse edges for a POU use the same body and IEC declaration analysis as outbound edges and require `call` / `instantiate` / `type` / `task_program` kinds. A same-named local variable or an ordinary identifier read is not a proven callable dependency. Structural declarations can establish a type dependency independently of the body language. Task/Program Instance bindings appear as `task_program` edges. Library internals are not expanded.
 
 ## `search_symbols`
 

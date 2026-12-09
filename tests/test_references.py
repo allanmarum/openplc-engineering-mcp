@@ -987,3 +987,14 @@ def test_qualified_gvl_root_shadowing_is_not_resolved(tmp_path: Path) -> None:
     assert len(sites) == 1
     assert sites[0]["resolution"] == "unresolved"
     assert any("shadow" in note.lower() for note in sites[0]["notes"])
+
+
+
+def test_scoped_local_candidates_in_externally_configured_project(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    result = find_references(str(project), "MAIN.Motor0", symbol_kind="local_variable")
+    assert result["target"]["resolution"] == "resolved"
+    assert result["target"]["name"] == "MAIN.Motor0"
+    assert [(site["pou_name"], site["kind"], site["resolution"])
+            for site in result["references"]] == [("MAIN", "call", "unresolved")]
+    assert result["completeness"] == "partial"

@@ -38,7 +38,7 @@ function inspectCallBindings(upstream, request) {
   const unsupported = reason => ({ status: 'unsupported', reason, bindings: [] })
   if (type !== 'plc-project' || !expected.length ||
       expected.some(p => p.language !== 'st')) {
-    return unsupported('Direct call qualification requires an ST-only PLC project')
+    return unsupported('Scoped semantic qualification requires an ST-only PLC project')
   }
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
   const stored = JSON.parse(raw.projectJson)
@@ -84,29 +84,111 @@ function inspectCallBindings(upstream, request) {
   if (owners.size !== expected.length) return unsupported('Native AST omitted persisted POUs')
   const bindings = []
   const limit = 10000
-  // Direct project functions only. FB instance calls, methods, properties,
-  // inheritance, library callables and generated source remain unqualified.
+  // Use native lexical scopes and declaration identity, not type-name text
+  // alone. Do not infer the binding of inherited members or methods.
   for (const [path, owner] of owners) {
-    if (owner.kind !== 'ProgramDeclaration' && owner.kind !== 'FunctionDeclaration') continue
+    if (owner.kind === 'FunctionBlockDeclaration' &&
+        (owner.extends || owner.methods.length || owner.properties.length)) continue
     const scope = owner.kind === 'ProgramDeclaration'
-      ? symbolTables.getProgramScope(owner.name) : symbolTables.getFunctionScope(owner.name)
+      ? symbolTables.getProgramScope(owner.name)
+      : owner.kind === 'FunctionDeclaration'
+        ? symbolTables.getFunctionScope(owner.name)
+        : symbolTables.getFBScope(owner.name)
     if (!scope) return unsupported('Native lexical scope is unavailable')
+    const ownDeclarations = new Set(owner.varBlocks
+      .filter(block => !['VAR_GLOBAL', 'VAR_EXTERNAL'].includes(block.blockType))
+      .flatMap(block => block.declarations))
+    const local = name => {
+      const symbol = scope.lookupLocal(name)
+      return symbol && ['variable', 'constant'].includes(symbol.kind) &&
+        ownDeclarations.has(symbol.declaration) &&
+        !symbol.isExternal && !symbol.isGlobal ? symbol : undefined
+    }
+    const bare = node => node.kind === 'VariableExpression' &&
+      !node.instancePath && !node.typedLiteral && !node.isDereference &&
+      !node.subscripts.length && !node.fieldAccess.length && !node.accessChain?.length
+    const add = (kind, name, node, target) => {
+      const location = locate(node.sourceSpan)
+      if (!location || location.path !== path) return
+      bindings.push({ kind, name, location, ...(target ? { target } : {}) })
+    }
+    // Access roles are qualified only where the AST establishes them.
+    // In particular := inside a call could bind a VAR_IN_OUT parameter.
+    // Keep such argument expressions visible as role-incomplete references.
+    const roles = new Map()
+    const markRead = expression => {
+      if (!expression) return
+      compiler.walkAST(expression, node => {
+        if (['FunctionCallExpression', 'MethodCallExpression', 'RefExpression',
+          'DrefExpression', 'NewExpression'].includes(node.kind)) return false
+        if (node.kind === 'VariableExpression') {
+          if (bare(node)) roles.set(node, 'local_read')
+          return false
+        }
+      })
+    }
     for (const statement of owner.body) {
       compiler.walkAST(statement, node => {
-        if (node.kind !== 'FunctionCallExpression' || node.instance || !node.resolvedType ||
-            node.functionName.includes('.') || scope.lookupLocal(node.functionName)) return
+        switch (node.kind) {
+          case 'AssignmentStatement':
+            if (bare(node.target)) roles.set(node.target, 'local_write')
+            markRead(node.value)
+            break
+          case 'IfStatement': case 'ElsifClause': case 'WhileStatement': case 'RepeatStatement':
+            markRead(node.condition)
+            break
+          case 'CaseStatement':
+            markRead(node.selector)
+            break
+          case 'ForStatement':
+            markRead(node.start)
+            markRead(node.end)
+            markRead(node.step)
+            break
+          case 'Argument':
+            if (node.isOutput && bare(node.value)) roles.set(node.value, 'local_write')
+            break
+        }
+      })
+      compiler.walkAST(statement, node => {
+        if (bare(node) && node.resolvedType) {
+          const symbol = local(node.name)
+          if (symbol) add(roles.get(node) || 'local_reference', symbol.name, node)
+          return
+        }
+        if (node.kind !== 'FunctionCallExpression' || node.instance ||
+            node.functionName.includes('.')) return
+        const instance = local(node.functionName)
+        if (instance) {
+          const type = instance.declaration.type
+          // Mirror only the bare instance case of the native analyzer's
+          // instanceCallSignature. Arrays, references, program instances,
+          // inherited and external/library FB types remain outside this proof.
+          if (instance.kind !== 'variable' || type.arrayDimensions || type.elementTypeName ||
+              type.isReference || type.referenceKind !== 'none' || type.inlineDefinition ||
+              symbolTables.lookupFunction(node.functionName)) return
+          const fb = symbolTables.lookupFunctionBlock(type.name)
+          if (!fb || !ast.functionBlocks.includes(fb.declaration) ||
+              fb.declaration.extends || fb.declaration.implements?.length ||
+              fb.declaration.isAbstract || fb.libraryName) return
+          const target = locate(fb.declaration.sourceSpan)
+          if (!target || owners.get(target.path) !== fb.declaration) return
+          add('fb_instance', instance.name, node, {
+            name: byPath.get(target.path).name, path: target.path,
+          })
+          return
+        }
+        if (!node.resolvedType || scope.lookupLocal(node.functionName)) return
         const symbol = symbolTables.lookupFunction(node.functionName)
         if (!symbol || !ast.functions.includes(symbol.declaration)) return
         const target = locate(symbol.declaration.sourceSpan)
-        const location = locate(node.sourceSpan)
-        if (!target || owners.get(target.path) !== symbol.declaration ||
-            !location || location.path !== path) return
-        bindings.push({ name: byPath.get(target.path).name, location })
+        if (!target || owners.get(target.path) !== symbol.declaration) return
+        add('function', byPath.get(target.path).name, node)
       })
-      if (bindings.length > limit) return unsupported('Native call projection exceeds its result limit')
+      if (bindings.length > limit) return unsupported('Native reference projection exceeds its result limit')
     }
   }
-  return { status: 'analyzed', reason: 'Direct project-function calls in an error-free ST source set', bindings }
+  return { status: 'analyzed', reason: 'Scoped project calls and local variable references in an error-free ST source set', bindings }
 }
 
 // The optional whole-project probe retains the existing native AST search

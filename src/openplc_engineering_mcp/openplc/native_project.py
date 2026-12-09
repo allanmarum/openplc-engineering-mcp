@@ -3,11 +3,12 @@
 import hashlib
 import json
 import os
+from bisect import bisect_right
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal, cast
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -261,52 +262,82 @@ def inspect_native_project(
     return result
 
 
+ScopedKind = Literal["fb_instance", "local_read", "local_write", "local_reference"]
+
+
+@dataclass(frozen=True)
+class NativeScopedSite:
+    path: str
+    line: int
+    column: int
+    name: str
+    kind: ScopedKind
+    target: str | None = None
+
+
 @dataclass(frozen=True)
 class NativeCallEvidence:
-    """Qualified direct ST call sites tied to one immutable engineering snapshot."""
+    """Qualified ST calls and scoped variables tied to one immutable snapshot."""
 
     snapshot: NativeProjectSnapshot | None
     sites: frozenset[tuple[str, int, int, str]]
     status: str
+    scoped: tuple[NativeScopedSite, ...] = ()
 
     def verify_current(self) -> None:
         if self.snapshot is not None:
             self.snapshot.verify_current()
 
 
-def _body_call_position(
-    snapshot: NativeProjectSnapshot, path: str, line: int, column: int, name: str
-) -> tuple[str, int, int, str]:
-    """Translate a native persisted-file UTF-16 position to an exact body token."""
+@dataclass(frozen=True)
+class _BodyCoordinates:
+    lines: list[str]
+    line_starts: list[int]
+    body: str
+    body_start: int
+    body_lines: list[int]
+
+
+def _line_starts(text: str) -> list[int]:
+    return [0, *(index + 1 for index, char in enumerate(text) if char == "\n")]
+
+
+def _body_coordinates(snapshot: NativeProjectSnapshot, path: str) -> _BodyCoordinates:
     raw = snapshot.files.get(path)
     source_path = Path(path)
     if raw is None or len(source_path.parts) < 3 or source_path.suffix.lower() != ".st":
-        raise ToolError("Invalid native call source identity")
+        raise ToolError("Invalid native reference source identity")
     kind = _FOLDERS.get(source_path.parts[1])
     if kind is None:
-        raise ToolError("Invalid native call source kind")
+        raise ToolError("Invalid native reference source kind")
     content = raw.decode("utf-8")
     envelope = split_source(content, kind, source_path.stem, "st")
-    lines = content.split("\n")
-    if not 1 <= line <= len(lines) or column < 1:
-        raise ToolError("Invalid native call source position")
-    # The native JS lexer uses UTF-16 code units; the public Python body
-    # coordinates use Unicode code points. Preserve CRLF bytes in the offset.
-    encoded = lines[line - 1].encode("utf-16-le")
-    if (column - 1) * 2 >= len(encoded):
-        raise ToolError("Invalid native call source column")
-    prefix = encoded[:(column - 1) * 2].decode("utf-16-le")
-    offset = sum(len(part) + 1 for part in lines[:line - 1]) + len(prefix)
     body = envelope.body.strip("\r\n")
     leading = len(envelope.body) - len(envelope.body.lstrip("\r\n"))
     start = len(envelope.documentation + envelope.header + envelope.declarations) + leading
-    relative = offset - start
-    if relative < 0 or body[relative:relative + len(name)].casefold() != name.casefold():
-        raise ToolError("Native call position does not identify the persisted body token")
-    return (
-        path, body.count("\n", 0, relative) + 1,
-        relative - body.rfind("\n", 0, relative), name.casefold(),
-    )
+    return _BodyCoordinates(content.split("\n"), _line_starts(content), body, start, _line_starts(body))
+
+
+def _body_call_position(
+    coordinates: _BodyCoordinates, path: str, line: int, column: int, name: str
+) -> tuple[str, int, int, str]:
+    """Translate a native persisted-file UTF-16 position to an exact body token."""
+    if not 1 <= line <= len(coordinates.lines) or column < 1:
+        raise ToolError("Invalid native reference source position")
+    encoded = coordinates.lines[line - 1].encode("utf-16-le")
+    if (column - 1) * 2 >= len(encoded):
+        raise ToolError("Invalid native reference source column")
+    prefix = encoded[:(column - 1) * 2].decode("utf-16-le")
+    relative = coordinates.line_starts[line - 1] + len(prefix) - coordinates.body_start
+    body = coordinates.body
+    end = relative + len(name)
+    if relative < 0 or body[relative:end].casefold() != name.casefold():
+        raise ToolError("Native reference position does not identify the persisted body token")
+    if ((relative and (body[relative - 1].isalnum() or body[relative - 1] == "_"))
+            or (end < len(body) and (body[end].isalnum() or body[end] == "_"))):
+        raise ToolError("Native reference position does not identify a whole identifier")
+    body_line = bisect_right(coordinates.body_lines, relative)
+    return path, body_line, relative - coordinates.body_lines[body_line - 1] + 1, name.casefold()
 
 
 def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
@@ -325,6 +356,8 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                 raise ToolError("Incomplete native analysis returned call bindings")
             return NativeCallEvidence(None, frozenset(), result["status"] + ": " + result["reason"])
         sites: set[tuple[str, int, int, str]] = set()
+        scoped: set[NativeScopedSite] = set()
+        coordinates: dict[str, _BodyCoordinates] = {}
         for binding in result["bindings"]:
             if not isinstance(binding, dict) or not isinstance(binding.get("name"), str):
                 raise ToolError("Invalid native call binding")
@@ -333,10 +366,37 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                 type(location.get("line")) is not int or type(location.get("column")) is not int
             ):
                 raise ToolError("Invalid native call binding location")
-            sites.add(_body_call_position(
-                snapshot, location["path"], location["line"], location["column"], binding["name"],
-            ))
-        return NativeCallEvidence(snapshot, frozenset(sites), "analyzed: " + result["reason"])
+            path = location["path"]
+            name = binding["name"]
+            if not name or not name.isidentifier():
+                raise ToolError("Invalid native reference identifier")
+            if path not in coordinates:
+                coordinates[path] = _body_coordinates(snapshot, path)
+            position = _body_call_position(
+                coordinates[path], path, location["line"], location["column"], name,
+            )
+            kind = binding.get("kind")
+            if kind == "function":
+                sites.add(position)
+                continue
+            if kind not in {"fb_instance", "local_read", "local_write", "local_reference"}:
+                raise ToolError("Invalid native scoped reference kind")
+            target_name = None
+            if kind == "fb_instance":
+                target = binding.get("target")
+                if not isinstance(target, dict) or not isinstance(target.get("name"), str) or (
+                    not isinstance(target.get("path"), str)
+                ):
+                    raise ToolError("Invalid native FB instance target")
+                target_path = Path(target["path"])
+                if (target["path"] not in snapshot.files or len(target_path.parts) < 3
+                        or target_path.parts[:2] != ("pous", "function-blocks")
+                        or target_path.stem != target["name"] or target_path.suffix.lower() != ".st"):
+                    raise ToolError("Invalid native FB declaration identity")
+                target_name = target["name"]
+            scoped.add(NativeScopedSite(path, position[1], position[2], name, cast(ScopedKind, kind), target_name))
+        ordered = tuple(sorted(scoped, key=lambda x: (x.path, x.line, x.column, x.kind, x.name)))
+        return NativeCallEvidence(snapshot, frozenset(sites), "analyzed: " + result["reason"], ordered)
     except (ToolError, UnicodeError):
         return NativeCallEvidence(
             None, frozenset(), "incomplete: native call projection could not be verified",
