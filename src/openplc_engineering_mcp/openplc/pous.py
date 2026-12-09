@@ -40,7 +40,7 @@ class PouIdentity(TypedDict):
 
 
 class PouInfo(PouIdentity):
-    """Public POU identity plus structured inspection fields."""
+    """The public identity of one POU recognized by the current project layout."""
 
     body_kind: BodyKind
     documentation: str | None

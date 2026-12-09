@@ -274,8 +274,9 @@ def parse_pou_envelope(content: str, pou_type: str, pou_name: str, language: str
     identity = invoke_native(
         "inspect_pou_header", envelope.header, kind=pou_type, documentation=envelope.documentation,
     )
-    if (not isinstance(identity, dict) or identity.get("name") != pou_name
-            or identity.get("return_type") != envelope.return_type):
+    if not isinstance(identity, dict) or not {"name", "return_type", "documentation"} <= identity.keys():
+        raise ToolError("Invalid native POU header result")
+    if identity["name"] != pou_name or identity["return_type"] != envelope.return_type:
         raise ToolError(f'Native POU header differs from persisted identity: "{pou_name}"')
     documentation = identity.get("documentation")
     if documentation is not None and not isinstance(documentation, str):

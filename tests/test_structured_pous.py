@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from openplc_engineering_mcp.openplc import pous
+from openplc_engineering_mcp.openplc import graphical, pous
 from openplc_engineering_mcp.openplc.graphical import parse_pou_envelope
 from openplc_engineering_mcp.openplc.overview import get_project_overview
 from openplc_engineering_mcp.openplc.pous import list_pous, read_pou
@@ -360,3 +360,17 @@ def test_targeted_inspection_does_not_read_unrelated_pou(
     assert list_variables(str(project), "MAIN")[0]["name"] == "counter"
     assert reads == ["MAIN", "MAIN"]
     assert list_pous(str(project))[1]["analysis_completeness"] == "unsupported"
+
+
+def test_invalid_native_header_keeps_raw_source_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = _write_project(tmp_path)
+    source = "PROGRAM MAIN\nEND_PROGRAM\n"
+    (project / "pous/programs/MAIN.st").write_text(source, encoding="utf-8")
+    monkeypatch.setattr(graphical, "invoke_native", lambda *args, **kwargs: {"name": "MAIN"})
+    result = read_pou(str(project), "MAIN")
+    assert result["content"] == source
+    assert result["content_hash"] == "sha256:" + hashlib.sha256(source.encode()).hexdigest()
+    assert result["analysis_completeness"] == "unsupported"
+    assert result["analysis_limitations"] == ["Invalid native POU header result"]
