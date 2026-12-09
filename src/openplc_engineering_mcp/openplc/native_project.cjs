@@ -6,17 +6,10 @@ const { inspectPouHeader, projectVariable, projectDatatype } = require('./native
 const { libraryReferences, projectCallableSignatures } = require('./native_catalog.cjs')
 const { inspectExecution, inspectGlobals, inspectGvls, inspectIO, projectCommunication } = require('./native_configuration.cjs')
 
-// The native semantic analyzer does not execute or generate program code.
-// Restrict the input to a self-contained ST source set; translating other
-// languages, configurations or libraries here would invent compilation semantics.
-function semanticEvidence(upstream, raw, data, query, limit) {
-  const resource = data.configurations.resource
-  if (data.pous.some(p => p.body.language !== 'st') ||
-      resource.globalVariables.length || data.globalVariableLists.length || data.libraries.length) {
-    return { status: 'unsupported', reason: 'Semantic probe requires ST-only POUs and no external globals, GVLs or optional libraries' }
-  }
+// Use the pinned analyzer on the exact persisted ST source set. Keep the
+// existing persisted-file coordinate convention separate from MCP body sites.
+function analyzeSources(upstream, raw) {
   const sources = [...raw.dataTypeFiles, ...raw.pouFiles]
-  if (!sources.length) return { status: 'unsupported', reason: 'No ST sources' }
   const locations = []
   let line = 1
   const source = sources.map(file => {
@@ -26,14 +19,106 @@ function semanticEvidence(upstream, raw, data, query, limit) {
     line += lines
     return text
   }).join('\n')
-  const { analyze, collectReferences } = upstream('strucpp')
-  const result = analyze(source)
+  const compiler = upstream('strucpp')
+  const result = compiler.analyze(source)
   const locate = span => {
     if (!span) return null
     const location = locations.find(f => span.startLine >= f.first && span.startLine <= f.last)
     if (!location) return null
     return { path: location.path, line: span.startLine - location.first + 1, column: span.startCol }
   }
+  return { compiler, result, locate }
+}
+
+// This is intentionally a scoped proof, not an emulation of the Editor's build
+// pipeline. The same verified byte snapshot/persisted envelopes are used by
+// the full project model. Sparse projects may have no resource configuration.
+function inspectCallBindings(upstream, request) {
+  const { raw, expected, type } = JSON.parse(request.source)
+  const unsupported = reason => ({ status: 'unsupported', reason, bindings: [] })
+  if (type !== 'plc-project' || !expected.length ||
+      expected.some(p => p.language !== 'st')) {
+    return unsupported('Direct call qualification requires an ST-only PLC project')
+  }
+  const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+  const stored = JSON.parse(raw.projectJson)
+  const data = stored.data === undefined ? {} : stored.data
+  if (!object(data)) return unsupported('Invalid project data')
+  const config = data.configuration === undefined ? {} : data.configuration
+  if (!object(config)) return unsupported('Invalid resource configuration')
+  const resource = config.resource === undefined ? {} : config.resource
+  if (!object(resource)) return unsupported('Invalid resource configuration')
+  const schemas = upstream('./src/backend/shared/types/PLC/open-plc')
+  if (inspectGlobals(schemas, resource).length ||
+      inspectGvls(schemas, data.globalVariableLists === undefined ? [] : data.globalVariableLists).length ||
+      libraryReferences(upstream, data.libraries === undefined ? [] : data.libraries).length ||
+      raw.serverFiles.length || raw.remoteDeviceFiles.length || raw.hmiFiles.length ||
+      data.servers?.length || data.remoteDevices?.length) {
+    return unsupported('External engineering context is not reconstructed by this scoped analyzer')
+  }
+  const { compiler, result, locate } = analyzeSources(upstream, raw)
+  if (result.errors.length || !result.ast || !result.symbolTables) {
+    return { status: 'analysis_errors', reason: 'STruC++ did not return an error-free analyzed source set', bindings: [] }
+  }
+  const { ast, symbolTables } = result
+  const byPath = new Map(expected.map(p => [p.path, p]))
+  const declarations = [...ast.programs, ...ast.functions, ...ast.functionBlocks]
+  // The compiler's symbol table can replace an existing declaration. Check
+  // one-to-one physical/AST identities independently before trusting a lookup.
+  const owners = new Map()
+  const seen = new Set()
+  for (const declaration of declarations) {
+    const location = locate(declaration.sourceSpan)
+    const persisted = location && byPath.get(location.path)
+    const kind = { ProgramDeclaration: 'program', FunctionDeclaration: 'function',
+      FunctionBlockDeclaration: 'function-block' }[declaration.kind]
+    if (!persisted || persisted.name.toUpperCase() !== declaration.name.toUpperCase() ||
+        persisted.kind !== kind || seen.has(declaration.name.toUpperCase()) ||
+        owners.has(location.path)) {
+      return unsupported('Native AST identities differ from the persisted POU inventory')
+    }
+    owners.set(location.path, declaration)
+    seen.add(declaration.name.toUpperCase())
+  }
+  if (owners.size !== expected.length) return unsupported('Native AST omitted persisted POUs')
+  const bindings = []
+  const limit = 10000
+  // Direct project functions only. FB instance calls, methods, properties,
+  // inheritance, library callables and generated source remain unqualified.
+  for (const [path, owner] of owners) {
+    if (owner.kind !== 'ProgramDeclaration' && owner.kind !== 'FunctionDeclaration') continue
+    const scope = owner.kind === 'ProgramDeclaration'
+      ? symbolTables.getProgramScope(owner.name) : symbolTables.getFunctionScope(owner.name)
+    if (!scope) return unsupported('Native lexical scope is unavailable')
+    for (const statement of owner.body) {
+      compiler.walkAST(statement, node => {
+        if (node.kind !== 'FunctionCallExpression' || node.instance || !node.resolvedType ||
+            node.functionName.includes('.') || scope.lookupLocal(node.functionName)) return
+        const symbol = symbolTables.lookupFunction(node.functionName)
+        if (!symbol || !ast.functions.includes(symbol.declaration)) return
+        const target = locate(symbol.declaration.sourceSpan)
+        const location = locate(node.sourceSpan)
+        if (!target || owners.get(target.path) !== symbol.declaration ||
+            !location || location.path !== path) return
+        bindings.push({ name: byPath.get(target.path).name, location })
+      })
+      if (bindings.length > limit) return unsupported('Native call projection exceeds its result limit')
+    }
+  }
+  return { status: 'analyzed', reason: 'Direct project-function calls in an error-free ST source set', bindings }
+}
+
+// The optional whole-project probe retains the existing native AST search
+// output. Name collection/type annotations alone do not prove a binding.
+function semanticEvidence(upstream, raw, data, query, limit) {
+  const resource = data.configurations.resource
+  if (data.pous.some(p => p.body.language !== 'st') ||
+      resource.globalVariables.length || data.globalVariableLists.length || data.libraries.length) {
+    return { status: 'unsupported', reason: 'Semantic probe requires ST-only POUs and no external globals, GVLs or optional libraries' }
+  }
+  if (!raw.pouFiles.length && !raw.dataTypeFiles.length) return { status: 'unsupported', reason: 'No ST sources' }
+  const { compiler, result, locate } = analyzeSources(upstream, raw)
+  const { collectReferences } = compiler
   const diagnostics = [...(result.errors || []), ...(result.warnings || [])]
   if (result.errors.length || !result.ast) {
     return {
@@ -196,4 +281,4 @@ function inspectProject(upstream, request) {
   return { ...projection, evidence }
 }
 
-module.exports = { inspectProject }
+module.exports = { inspectProject, inspectCallBindings }

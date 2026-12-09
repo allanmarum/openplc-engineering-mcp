@@ -156,6 +156,7 @@ def _native_payload(snapshot: NativeProjectSnapshot, *, include_model: bool) -> 
             body = json.loads(source.body) if language in {"ld", "fbd"} else source.body.strip()
             expected.append({
                 "name": path.stem, "kind": pou_kind, "language": language,
+                "path": item["relativePath"],
                 "body": body, "returnType": source.return_type,
                 "header": source.header, "documentation": source.documentation,
                 "declarations": source.declarations,
@@ -258,3 +259,83 @@ def inspect_native_project(
     if isinstance(result.get("summary"), dict):
         result["summary"]["files"] = sorted(snapshot.files)
     return result
+
+
+@dataclass(frozen=True)
+class NativeCallEvidence:
+    """Qualified direct ST call sites tied to one immutable engineering snapshot."""
+
+    snapshot: NativeProjectSnapshot | None
+    sites: frozenset[tuple[str, int, int, str]]
+    status: str
+
+    def verify_current(self) -> None:
+        if self.snapshot is not None:
+            self.snapshot.verify_current()
+
+
+def _body_call_position(
+    snapshot: NativeProjectSnapshot, path: str, line: int, column: int, name: str
+) -> tuple[str, int, int, str]:
+    """Translate a native persisted-file UTF-16 position to an exact body token."""
+    raw = snapshot.files.get(path)
+    source_path = Path(path)
+    if raw is None or len(source_path.parts) < 3 or source_path.suffix.lower() != ".st":
+        raise ToolError("Invalid native call source identity")
+    kind = _FOLDERS.get(source_path.parts[1])
+    if kind is None:
+        raise ToolError("Invalid native call source kind")
+    content = raw.decode("utf-8")
+    envelope = split_source(content, kind, source_path.stem, "st")
+    lines = content.split("\n")
+    if not 1 <= line <= len(lines) or column < 1:
+        raise ToolError("Invalid native call source position")
+    # The native JS lexer uses UTF-16 code units; the public Python body
+    # coordinates use Unicode code points. Preserve CRLF bytes in the offset.
+    encoded = lines[line - 1].encode("utf-16-le")
+    if (column - 1) * 2 >= len(encoded):
+        raise ToolError("Invalid native call source column")
+    prefix = encoded[:(column - 1) * 2].decode("utf-16-le")
+    offset = sum(len(part) + 1 for part in lines[:line - 1]) + len(prefix)
+    body = envelope.body.strip("\r\n")
+    leading = len(envelope.body) - len(envelope.body.lstrip("\r\n"))
+    start = len(envelope.documentation + envelope.header + envelope.declarations) + leading
+    relative = offset - start
+    if relative < 0 or body[relative:relative + len(name)].casefold() != name.casefold():
+        raise ToolError("Native call position does not identify the persisted body token")
+    return (
+        path, body.count("\n", 0, relative) + 1,
+        relative - body.rfind("\n", 0, relative), name.casefold(),
+    )
+
+
+def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
+    """Read-only scoped analyzer; failures are incomplete evidence, never absence."""
+    try:
+        snapshot = capture_native_project(project_path)
+        payload = _native_payload(snapshot, include_model=False)
+        result = invoke_native("call_bindings", payload)
+        snapshot.verify_current()
+        if not isinstance(result, dict) or result.get("status") not in {
+            "analyzed", "analysis_errors", "unsupported",
+        } or not isinstance(result.get("reason"), str) or not isinstance(result.get("bindings"), list):
+            raise ToolError("Invalid native call binding projection")
+        if result["status"] != "analyzed":
+            if result["bindings"]:
+                raise ToolError("Incomplete native analysis returned call bindings")
+            return NativeCallEvidence(None, frozenset(), result["status"] + ": " + result["reason"])
+        sites: set[tuple[str, int, int, str]] = set()
+        for binding in result["bindings"]:
+            if not isinstance(binding, dict) or not isinstance(binding.get("name"), str):
+                raise ToolError("Invalid native call binding")
+            location = binding.get("location")
+            if not isinstance(location, dict) or not isinstance(location.get("path"), str) or (
+                type(location.get("line")) is not int or type(location.get("column")) is not int
+            ):
+                raise ToolError("Invalid native call binding location")
+            sites.add(_body_call_position(
+                snapshot, location["path"], location["line"], location["column"], binding["name"],
+            ))
+        return NativeCallEvidence(snapshot, frozenset(sites), "analyzed: " + result["reason"])
+    except (ToolError, UnicodeError):
+        return NativeCallEvidence(None, frozenset(), "incomplete: native call projection could not be verified")

@@ -51,6 +51,8 @@ function main() {
   }
 
   switch (request.operation) {
+    case 'call_bindings':
+      return require('./native_project.cjs').inspectCallBindings(upstream, request)
     case 'project_model':
       return require('./native_project.cjs').inspectProject(upstream, request)
     case 'configuration_projection':

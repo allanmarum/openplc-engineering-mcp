@@ -14,7 +14,7 @@ from openplc_engineering_mcp.openplc.native_catalog import inspect_library_refer
 from openplc_engineering_mcp.openplc.native_project import capture_native_project, inspect_native_project
 from openplc_engineering_mcp.openplc.overview import get_project_overview
 from openplc_engineering_mcp.openplc.project import validate_project
-from openplc_engineering_mcp.openplc.references import find_references
+from openplc_engineering_mcp.openplc.references import find_references, get_dependencies
 from openplc_engineering_mcp.openplc.symbols import list_symbols
 from openplc_engineering_mcp.openplc.variables import list_global_variables, list_variables
 
@@ -183,6 +183,16 @@ def test_native_st_semantics(project: Path) -> None:
     )
     result = find_references(str(project), "AddOne", native_evidence=True)
     assert "native_evidence" in result
+    sites = [site for site in result["references"] if site["pou_name"] == "main"]
+    assert [(site["kind"], site["resolution"], site["line"], site["column"]) for site in sites] == [
+        ("call", "resolved", 1, 10),
+    ]
+    assert any(note.startswith("Confirmed:") for note in sites[0]["notes"])
+    forward = get_dependencies(str(project), "main")
+    reverse = get_dependencies(str(project), "AddOne")
+    calls = [edge for edge in forward["dependencies"] if edge["target"] == "AddOne"]
+    assert calls == [edge for edge in reverse["reverse_dependencies"] if edge["source"] == "main"]
+    assert calls[0]["site"]["resolution"] == "resolved"
     semantic = result["native_evidence"]["semantic"]
     assert semantic["status"] == "analyzed", semantic
     calls = [ref for ref in semantic["references"] if ref["kind"] == "FunctionCallExpression"]
@@ -348,3 +358,34 @@ def test_native_project_callable_signatures(project: Path) -> None:
             {"name": "running", "class": "output", "type": "BOOL"},
         ],
     }
+
+
+
+def test_native_call_coordinates_and_error_fallback(project: Path) -> None:
+    functions = project / "pous/functions"
+    functions.mkdir()
+    (functions / "AddOne.st").write_bytes(
+        b"FUNCTION AddOne : INT\r\nVAR_INPUT\r\n    value : INT;\r\nEND_VAR\r\n"
+        b"AddOne := value + 1;\r\nEND_FUNCTION\r\n"
+    )
+    path = project / "pous/programs/main.st"
+    source = "PROGRAM main\r\nVAR\r\n    count : INT;\r\nEND_VAR\r\n\r\n"
+    body = "(* \U0001f600 *) count := aDdOnE(count);"
+    path.write_bytes((source + body + "\r\nEND_PROGRAM\r\n").encode("utf-8"))
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    result = find_references(str(project), "ADDONE")
+    calls = [site for site in result["references"] if site["pou_name"] == "main"]
+    assert len(calls) == 1
+    assert (calls[0]["line"], calls[0]["column"]) == (1, body.index("aDdOnE") + 1)
+    assert calls[0]["resolution"] == "resolved"
+    assert result["completeness"] == "partial"
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    # A compilation error elsewhere must not turn a lexical match into a binding.
+    path.write_bytes((source + body + "\r\ncount := ;\r\nEND_PROGRAM\r\n").encode("utf-8"))
+    result = find_references(str(project), "AddOne")
+    calls = [site for site in result["references"] if site["pou_name"] == "main"]
+    assert len(calls) == 1
+    assert calls[0]["resolution"] == "unresolved"
+    assert any(note.startswith("Candidate:") for note in calls[0]["notes"])
+    assert result["completeness"] == "partial"

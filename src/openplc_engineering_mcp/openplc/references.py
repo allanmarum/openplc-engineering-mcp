@@ -12,6 +12,8 @@ from openplc_engineering_mcp.openplc.datatypes import list_datatypes
 from openplc_engineering_mcp.openplc.graphical import DomainGraph, parse_pou_envelope
 from openplc_engineering_mcp.openplc.lexical import blank_trivia, find_identifier_occurrences
 from openplc_engineering_mcp.openplc.native_catalog import builtin_catalog
+from openplc_engineering_mcp.openplc.native_configuration import inspect_gvls
+from openplc_engineering_mcp.openplc.native_project import NativeCallEvidence, inspect_native_call_sites
 from openplc_engineering_mcp.openplc.pous import PouInfo, list_pous, read_pou
 from openplc_engineering_mcp.openplc.project import load_project_document
 from openplc_engineering_mcp.openplc.variables import list_global_variables, list_variables
@@ -121,30 +123,12 @@ def _build_symbol_index(project_path: str, project: dict[str, Any]) -> SymbolInd
     index.builtins.update(index.builtin_functions | index.builtin_function_blocks)
     index.elementary.update(catalog["elementary_types"])
 
-    data = project.get("data")
-    if not isinstance(data, dict):
-        return index
-    lists = data.get("globalVariableLists")
-    if not isinstance(lists, list):
-        return index
-    for entry in lists:
-        if not isinstance(entry, dict):
-            continue
-        gvl_name = entry.get("name")
-        if not isinstance(gvl_name, str) or not gvl_name.strip():
-            continue
-        gvl_name = gvl_name.strip()
+    # Reuse the same native GVL schema/projection as symbol discovery.
+    for entry in inspect_gvls(project):
+        gvl_name = entry["name"]
         index.gvl_names.add(gvl_name)
-        variables = entry.get("variables")
-        if not isinstance(variables, list):
-            continue
-        for item in variables:
-            if not isinstance(item, dict):
-                continue
-            member = item.get("name")
-            if not isinstance(member, str) or not member.strip():
-                continue
-            member = member.strip()
+        for item in entry["variables"]:
+            member = item["name"]
             qualified = f"{gvl_name}.{member}"
             index.gvl_members[qualified.casefold()] = qualified
             index.gvl_members_by_simple.setdefault(member.casefold(), []).append(qualified)
@@ -716,6 +700,25 @@ def _occurrence_targets(body_text: str, names: set[str]) -> list[tuple[int, int,
     return sorted(by_span.values(), key=lambda item: (item[0], item[1]))
 
 
+def _qualify_body_site(
+    site: ReferenceSite, path: str, target: str, index: SymbolIndex, evidence: NativeCallEvidence
+) -> None:
+    """A lexical/graph role and unique-looking name alone are only a candidate."""
+    if site["resolution"] != "resolved":
+        return
+    line, column = site["line"], site["column"]
+    if (
+        site["pou_language"] == "st" and site["kind"] == "call"
+        and line is not None and column is not None
+        and _candidates_for(index, target) == ["pou"]
+        and (path, line, column, target.casefold()) in evidence.sites
+    ):
+        site["notes"].append("Confirmed: native STruC++ function symbol, scope and persisted call location.")
+        return
+    site["resolution"] = "unresolved"
+    site["notes"].append("Candidate: lexical or graph role; unique semantic binding is not qualified.")
+
+
 def find_references(
     project_path: str,
     symbol_name: str,
@@ -746,13 +749,15 @@ def find_references(
         raise ToolError('pou_name is required when direction is "outgoing" or "both"')
 
     limitations: list[str] = [
-        "Reference analysis is conservative and lexical/graph based; it is not a full IEC type checker.",
+        "Direct ST project-function calls use native semantic evidence; other body sites are candidates.",
         "Python and C++ dynamic references are classified unsupported/unresolved.",
         "Library-provided symbols without installed .stlib signatures resolve only when the "
         "name matches a project or built-in identifier.",
         "line/column coordinates are 1-based against read_pou().body_text, not the full file.",
     ]
 
+    call_evidence = inspect_native_call_sites(project_path)
+    limitations.append("Native call analysis: " + call_evidence.status)
     _, _, _, project = load_project_document(project_path)
     index = _build_symbol_index(project_path, project)
     pous = list_pous(project_path)
@@ -799,17 +804,18 @@ def find_references(
             except ToolError as exc:
                 skipped.append(f"{pou['name']}: {exc}")
                 continue
-            references.extend(
-                _graph_sites(
-                    pou_name=pou["name"],
-                    language=language,
-                    graph=envelope["graph"],
-                    target_name=target_case,
-                    index=index,
-                    local_names=local_names,
-                    symbol_kind=symbol_kind,
-                )
+            graph_sites = _graph_sites(
+                pou_name=pou["name"],
+                language=language,
+                graph=envelope["graph"],
+                target_name=target_case,
+                index=index,
+                local_names=local_names,
+                symbol_kind=symbol_kind,
             )
+            for site in graph_sites:
+                _qualify_body_site(site, pou["path"], target_canonical, index, call_evidence)
+            references.extend(graph_sites)
             continue
 
         try:
@@ -833,6 +839,7 @@ def find_references(
                 local_names=local_names,
                 symbol_kind=symbol_kind,
             )
+            _qualify_body_site(site, pou["path"], target_canonical, index, call_evidence)
             references.append(site)
 
     if skipped:
@@ -895,6 +902,7 @@ def find_references(
         limitations.append(
             "Native evidence is whole-project search and structural impact, not compiler binding proof."
         )
+    call_evidence.verify_current()
     return result
 
 
@@ -919,8 +927,9 @@ def _dependency_edges_for_names(
     source: PouInfo,
     names: set[str],
     index: SymbolIndex,
+    call_evidence: NativeCallEvidence,
 ) -> list[DependencyEdge]:
-    """Collect the same proven edges for forward and reverse dependency queries."""
+    """Collect the same qualified and candidate edges in both directions."""
     content_pou = read_pou(project_path, source["name"])
     language = content_pou["language"]
     content = content_pou["content"]
@@ -941,6 +950,7 @@ def _dependency_edges_for_names(
             ):
                 if site["resolution"] != "resolved" or site["kind"] not in _PROVEN_DEP_KINDS:
                     continue
+                _qualify_body_site(site, source["path"], name, index, call_evidence)
                 edges.append(
                     {"source": source["name"], "target": name, "kind": site["kind"], "site": site}
                 )
@@ -964,6 +974,7 @@ def _dependency_edges_for_names(
             )
             if site["resolution"] != "resolved" or site["kind"] not in _PROVEN_DEP_KINDS:
                 continue
+            _qualify_body_site(site, source["path"], name, index, call_evidence)
             edges.append(
                 {"source": source["name"], "target": name, "kind": site["kind"], "site": site}
             )
@@ -1006,22 +1017,25 @@ def _dependency_edges_for_names(
 def get_dependencies(project_path: str, pou_name: str) -> GetDependenciesResult:
     """Return outgoing and incoming project-level dependencies for one POU.
 
-    Dependencies are proven project-symbol relationships only. Python and C++
-    lexical occurrences are never treated as proven outgoing or reverse
-    dependencies. Reverse edges use the same resolution rules as outgoing edges.
+    Dependencies distinguish native/structural evidence from candidate body
+    relationships. Python/C++ lexical occurrences are excluded. Reverse edges
+    use the same resolution rules as outgoing edges.
     """
     if not pou_name.strip():
         raise ToolError("pou_name must not be empty")
 
     from openplc_engineering_mcp.openplc.execution import get_execution_configuration
 
+    call_evidence = inspect_native_call_sites(project_path)
     pous = list_pous(project_path)
     source = next((item for item in pous if _casefold_equal(item["name"], pou_name)), None)
     if source is None:
         raise ToolError(f'POU not found: "{pou_name}"')
 
     limitations: list[str] = [
-        "Dependencies are limited to project-resolvable symbols; library internals are not expanded.",
+        "Dependencies include candidate body relationships; inspect each site resolution and notes.",
+        "Library internals are not expanded; structural types and task bindings are declaration evidence.",
+        "Native call analysis: " + call_evidence.status,
         "Python/C++ dynamic references are not treated as proven dependencies.",
         "line/column coordinates are 1-based against the site POU body_text.",
     ]
@@ -1051,6 +1065,7 @@ def get_dependencies(project_path: str, pou_name: str) -> GetDependenciesResult:
             source=source,
             names=candidate_names,
             index=index,
+            call_evidence=call_evidence,
         )
     except ToolError as exc:
         raise ToolError(f'Could not inspect POU "{pou_name}": {exc}') from exc
@@ -1095,6 +1110,7 @@ def get_dependencies(project_path: str, pou_name: str) -> GetDependenciesResult:
                 source=other,
                 names={source["name"]},
                 index=index,
+                call_evidence=call_evidence,
             )
         except ToolError as exc:
             skipped.append(f"{other['name']}: {exc}")
@@ -1133,6 +1149,7 @@ def get_dependencies(project_path: str, pou_name: str) -> GetDependenciesResult:
         )
         return out
 
+    call_evidence.verify_current()
     return {
         "root": {
             "name": source["name"],

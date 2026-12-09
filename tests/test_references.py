@@ -229,7 +229,8 @@ def test_find_references_assignment_read_write_call(tmp_path: Path) -> None:
     main_fn = [ref for ref in result_fn["references"] if ref["pou_name"] == "MAIN"]
     assert main_fn, "AddTen must be referenced from MAIN"
     assert all(ref["kind"] == "call" for ref in main_fn)
-    assert all(ref["resolution"] == "resolved" for ref in main_fn)
+    assert all(ref["resolution"] == "unresolved" for ref in main_fn)
+    assert all(any(note.startswith("Candidate:") for note in ref["notes"]) for ref in main_fn)
     # Two call sites: counter := AddTen(counter) and Result := AddTen(InputValue)
     assert len(main_fn) == 2
     # Comment occurrence must not appear.
@@ -336,7 +337,7 @@ def test_find_references_qualified_gvl_member(tmp_path: Path) -> None:
     main_refs = [ref for ref in result["references"] if ref["pou_name"] == "MAIN"]
     assert len(main_refs) == 1
     site = main_refs[0]
-    assert site["resolution"] == "resolved"
+    assert site["resolution"] == "unresolved"
     assert site["kind"] == "qualified_write"
     assert site["line"] is not None
     assert site["column"] is not None
@@ -377,7 +378,7 @@ def test_find_references_ambiguous_gvl_member_name(tmp_path: Path) -> None:
     assert plant["target"]["resolution"] == "resolved"
     plant_refs = [ref for ref in plant["references"] if ref["pou_name"] == "MAIN"]
     assert len(plant_refs) == 1
-    assert plant_refs[0]["resolution"] == "resolved"
+    assert plant_refs[0]["resolution"] == "unresolved"
     assert plant_refs[0]["kind"] == "qualified_write"
 
 
@@ -393,7 +394,7 @@ def test_find_references_resource_global(tmp_path: Path) -> None:
     main_refs = [ref for ref in result["references"] if ref["pou_name"] == "MAIN"]
     assert len(main_refs) == 1
     assert main_refs[0]["kind"] == "write"
-    assert main_refs[0]["resolution"] == "resolved"
+    assert main_refs[0]["resolution"] == "unresolved"
 
 
 def test_find_references_case_insensitive(tmp_path: Path) -> None:
@@ -407,7 +408,7 @@ def test_find_references_case_insensitive(tmp_path: Path) -> None:
     assert result["target"]["resolution"] == "resolved"
     main_refs = [ref for ref in result["references"] if ref["pou_name"] == "MAIN"]
     assert len(main_refs) == 1
-    assert main_refs[0]["resolution"] == "resolved"
+    assert main_refs[0]["resolution"] == "unresolved"
 
 
 def test_find_references_function_block_declaration_and_call(tmp_path: Path) -> None:
@@ -505,9 +506,10 @@ def test_get_dependencies_from_main(tmp_path: Path) -> None:
     assert "MainInstance" in by_target
     assert "task_program" in by_target["MainInstance"]
     assert result["completeness"] == "partial"
-    # No python/cpp-style unresolved proven deps
+    # Mixed/external context has candidate body edges, not native binding proof.
     for edge in result["dependencies"]:
-        assert edge["site"]["resolution"] == "resolved"
+        site = edge["site"]
+        assert site["resolution"] == ("resolved" if site["scope"] != "body" else "unresolved")
 
 
 def test_get_dependencies_reverse_consistent(tmp_path: Path) -> None:
@@ -521,7 +523,7 @@ def test_get_dependencies_reverse_consistent(tmp_path: Path) -> None:
     reverse_edges = [edge for edge in addten_deps["reverse_dependencies"] if edge["source"] == "MAIN"]
     assert reverse_edges
     assert all(edge["kind"] in ("call", "instantiate", "type", "task_program") for edge in reverse_edges)
-    assert all(edge["site"]["resolution"] == "resolved" for edge in reverse_edges)
+    assert all(edge["site"]["resolution"] == "unresolved" for edge in reverse_edges)
 
     # And MAIN's outgoing includes AddTen as call.
     assert any(edge["target"] == "AddTen" and edge["kind"] == "call" for edge in main_deps["dependencies"])
@@ -798,7 +800,7 @@ def test_find_references_graphical_local_shadow_ambiguous(tmp_path: Path) -> Non
     refs = [ref for ref in result["references"] if ref["pou_name"] == "main_ld2"]
     assert len(refs) == 1
     assert refs[0]["kind"] == "write"
-    assert refs[0]["resolution"] == "resolved"
+    assert refs[0]["resolution"] == "unresolved"
     assert refs[0]["node_id"] == "COIL_E"
 
 
@@ -884,8 +886,8 @@ def test_st_control_flow_condition_is_read(tmp_path: Path) -> None:
     refs = find_references(str(project), "EmergencyStop", symbol_kind="global_variable")
     sites = [site for site in refs["references"] if site["pou_name"] == "MAIN"]
     assert [(site["kind"], site["resolution"]) for site in sites] == [
-        ("read", "resolved"),
-        ("read", "resolved"),
+        ("read", "unresolved"),
+        ("read", "unresolved"),
     ]
     outputs = find_references(str(project), "MotorRunning")
     assert [site["kind"] for site in outputs["references"]] == ["write", "write"]
@@ -963,7 +965,7 @@ def test_graphical_binding_respects_scope_and_gvl_identity(tmp_path: Path) -> No
     plant = find_references(str(project), "Plant.Duplicate", symbol_kind="global_variable")
     scoped = [site for site in plant["references"] if site["pou_name"] == "ScopedLD"]
     assert {site["node_id"]: site["resolution"] for site in scoped} == {
-        "PLANT": "resolved",
+        "PLANT": "unresolved",
         "BARE": "unresolved",
     }
     deps = get_dependencies(str(project), "ScopedLD")
