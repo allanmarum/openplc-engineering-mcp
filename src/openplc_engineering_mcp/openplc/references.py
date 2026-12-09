@@ -701,7 +701,8 @@ def _occurrence_targets(body_text: str, names: set[str]) -> list[tuple[int, int,
 
 
 def _qualify_body_site(
-    site: ReferenceSite, path: str, target: str, index: SymbolIndex, evidence: NativeCallEvidence
+    site: ReferenceSite, path: str, content: str, target: str, index: SymbolIndex,
+    evidence: NativeCallEvidence,
 ) -> None:
     """A lexical/graph role and unique-looking name alone are only a candidate."""
     if site["resolution"] != "resolved":
@@ -712,6 +713,8 @@ def _qualify_body_site(
         and line is not None and column is not None
         and _candidates_for(index, target) == ["pou"]
         and (path, line, column, target.casefold()) in evidence.sites
+        and evidence.snapshot is not None
+        and evidence.snapshot.files.get(path) == content.encode("utf-8")
     ):
         site["notes"].append("Confirmed: native STruC++ function symbol, scope and persisted call location.")
         return
@@ -814,7 +817,7 @@ def find_references(
                 symbol_kind=symbol_kind,
             )
             for site in graph_sites:
-                _qualify_body_site(site, pou["path"], target_canonical, index, call_evidence)
+                _qualify_body_site(site, pou["path"], content, target_canonical, index, call_evidence)
             references.extend(graph_sites)
             continue
 
@@ -839,7 +842,7 @@ def find_references(
                 local_names=local_names,
                 symbol_kind=symbol_kind,
             )
-            _qualify_body_site(site, pou["path"], target_canonical, index, call_evidence)
+            _qualify_body_site(site, pou["path"], content, target_canonical, index, call_evidence)
             references.append(site)
 
     if skipped:
@@ -950,7 +953,7 @@ def _dependency_edges_for_names(
             ):
                 if site["resolution"] != "resolved" or site["kind"] not in _PROVEN_DEP_KINDS:
                     continue
-                _qualify_body_site(site, source["path"], name, index, call_evidence)
+                _qualify_body_site(site, source["path"], content, name, index, call_evidence)
                 edges.append(
                     {"source": source["name"], "target": name, "kind": site["kind"], "site": site}
                 )
@@ -974,7 +977,7 @@ def _dependency_edges_for_names(
             )
             if site["resolution"] != "resolved" or site["kind"] not in _PROVEN_DEP_KINDS:
                 continue
-            _qualify_body_site(site, source["path"], name, index, call_evidence)
+            _qualify_body_site(site, source["path"], content, name, index, call_evidence)
             edges.append(
                 {"source": source["name"], "target": name, "kind": site["kind"], "site": site}
             )

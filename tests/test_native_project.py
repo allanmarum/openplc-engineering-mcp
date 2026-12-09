@@ -360,7 +360,6 @@ def test_native_project_callable_signatures(project: Path) -> None:
     }
 
 
-
 def test_native_call_coordinates_and_error_fallback(project: Path) -> None:
     functions = project / "pous/functions"
     functions.mkdir()

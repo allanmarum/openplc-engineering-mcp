@@ -338,4 +338,6 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
             ))
         return NativeCallEvidence(snapshot, frozenset(sites), "analyzed: " + result["reason"])
     except (ToolError, UnicodeError):
-        return NativeCallEvidence(None, frozenset(), "incomplete: native call projection could not be verified")
+        return NativeCallEvidence(
+            None, frozenset(), "incomplete: native call projection could not be verified",
+        )

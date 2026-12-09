@@ -53,7 +53,8 @@ function inspectCallBindings(upstream, request) {
       inspectGvls(schemas, data.globalVariableLists === undefined ? [] : data.globalVariableLists).length ||
       libraryReferences(upstream, data.libraries === undefined ? [] : data.libraries).length ||
       raw.serverFiles.length || raw.remoteDeviceFiles.length || raw.hmiFiles.length ||
-      data.servers?.length || data.remoteDevices?.length) {
+      [data.servers, data.remoteDevices].some(value => value !== undefined &&
+        (!Array.isArray(value) || value.length))) {
     return unsupported('External engineering context is not reconstructed by this scoped analyzer')
   }
   const { compiler, result, locate } = analyzeSources(upstream, raw)
