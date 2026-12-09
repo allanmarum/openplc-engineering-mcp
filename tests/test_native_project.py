@@ -244,7 +244,9 @@ def test_native_configuration_projection_parity(project: Path) -> None:
     assert configuration["globals"] == list_global_variables(str(project))
     assert configuration["io"] == get_io_configuration(str(project))
     assert configuration["execution"]["tasks"][1]["interval"] is None
-    symbols = list_symbols(str(project), kinds=["communication_object", "global_variable_list", "global_variable"])
+    symbols = list_symbols(
+        str(project), kinds=["communication_object", "global_variable_list", "global_variable"],
+    )
     communication = [item for item in symbols["symbols"] if item["kind"] == "communication_object"]
     assert communication == sorted(configuration["communication"], key=lambda item: item["qualified_name"])
     assert communication[0]["detail"]["io_points"] == [{

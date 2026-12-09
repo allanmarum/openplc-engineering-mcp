@@ -105,8 +105,9 @@ upstream serializers may normalize arbitrary formatting; canonical fixture
 roundtrip success does not establish general exact-byte preservation.
 
 The one-shot TypeScript loading path retains process isolation. A thread-safe
-128-entry LRU caches small successful pure results by exact request and trusted
-installation; requests and results must each fit 64 KiB. Installation identity
+128-entry LRU caches small successful non-sensitive pure results by exact
+request and trusted installation; requests and results must each fit 64 KiB.
+Whole-project and communication projections are excluded from this cache. Installation identity
 is checked even on a hit, and each response is decoded independently. Errors
 are never cached. Cold starts and large operations still pay startup cost;
 performance and a persistent or prebuilt bridge are not yet qualified.
