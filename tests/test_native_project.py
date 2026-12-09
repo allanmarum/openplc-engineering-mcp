@@ -320,3 +320,31 @@ async def test_native_model_mcp_contract(project: Path) -> None:
         assert not result.is_error
         assert result.structured_content is not None
         assert result.structured_content["native_evidence"]["type_references"]
+
+
+def test_native_project_callable_signatures(project: Path) -> None:
+    (project / "pous/functions").mkdir()
+    (project / "pous/function-blocks").mkdir()
+    (project / "pous/functions/AddOne.st").write_text(
+        "FUNCTION AddOne : INT\nVAR_INPUT\n    value : INT;\nEND_VAR\n"
+        "AddOne := value + 1;\nEND_FUNCTION\n"
+    )
+    (project / "pous/function-blocks/Drive.st").write_text(
+        "FUNCTION_BLOCK Drive\nVAR_INPUT\n    start : BOOL;\nEND_VAR\n"
+        "VAR_OUTPUT\n    running : BOOL;\nEND_VAR\nVAR\n    internalState : INT;\nEND_VAR\n"
+        "running := start;\nEND_FUNCTION_BLOCK\n"
+    )
+    model = inspect_native_project(str(project), include_model=True)
+    assert not model["warnings"], model["warnings"]
+    signatures = {entry["name"]: entry for entry in model["model"]["inspection"]["pouSignatures"]}
+    assert signatures["AddOne"] == {
+        "name": "AddOne", "kind": "function", "return_type": "INT",
+        "pins": [{"name": "value", "class": "input", "type": "INT"}],
+    }
+    assert signatures["Drive"] == {
+        "name": "Drive", "kind": "function-block", "return_type": None,
+        "pins": [
+            {"name": "start", "class": "input", "type": "BOOL"},
+            {"name": "running", "class": "output", "type": "BOOL"},
+        ],
+    }

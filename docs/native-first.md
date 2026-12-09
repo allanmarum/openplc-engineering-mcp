@@ -106,7 +106,8 @@ roundtrip success does not establish general exact-byte preservation.
 
 The one-shot TypeScript loading path retains process isolation. A thread-safe
 128-entry LRU caches small successful non-sensitive pure results by exact
-request and trusted installation; requests and results must each fit 64 KiB.
+request and trusted installation; ordinarily requests and results must each
+fit 64 KiB.
 Whole-project and communication projections are excluded from this cache.
 Native library manifest metadata may be cached by exact request SHA-256
 rather than the archive bytes, with the same bounded result size and LRU;
@@ -263,6 +264,12 @@ signature metadata does not establish that a callable can be compiled with
 the currently enabled libraries or resolved uniquely in a particular body.
 The MCP deliberately enforces exact requested versions for qualification,
 even though the pinned native build selects installed archives by name.
+Identity mutation additionally rejects multiple installed versions of an
+active name. Registry archive paths, names and versions must agree with the
+native parsed archive. Archive reads and native requests are size bounded.
+The strict private project model also projects project-defined function
+interfaces and native `resolveFunctionBlockPins` results (formal pins only);
+the public POU symbol still exposes only its documented identity fields.
 
 Namespace checks invoke the Editor's `elementNameCollision` for the
 persisted GVL and resource-global names and native library callable

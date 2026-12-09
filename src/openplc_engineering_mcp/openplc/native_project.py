@@ -220,7 +220,7 @@ def _validate_result(
             raise ToolError("Invalid native engineering model collections")
         inspection = model.get("inspection")
         if not isinstance(inspection, dict) or any(
-            not isinstance(inspection.get(key), list) for key in ("pouInterfaces", "datatypes", "libraries")
+            not isinstance(inspection.get(key), list) for key in ("pouInterfaces", "datatypes", "libraries", "pouSignatures")
         ):
             raise ToolError("Invalid native inspection projections")
         configuration = inspection.get("configuration")

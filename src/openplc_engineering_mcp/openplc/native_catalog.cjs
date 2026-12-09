@@ -35,6 +35,23 @@ function libraryCatalog(upstream, archive) {
   })
 }
 
+function projectCallableSignatures(upstream, pous) {
+  const resolvePins = upstream('./src/frontend/utils/PLC/function-block-pins').resolveFunctionBlockPins
+  const interfaceClasses = new Set(['input', 'output', 'inOut'])
+  return pous.filter(pou => pou.pouType === 'function' || pou.pouType === 'function-block').map(pou => {
+    const variables = pou.pouType === 'function-block'
+      ? resolvePins(pou.name, pous, [])
+      : pou.interface.variables
+    if (!variables) throw new Error('Native project function-block pin resolution failed')
+    return {
+      name: pou.name, kind: pou.pouType,
+      return_type: pou.interface.returnType || null,
+      pins: variables.filter(pin => interfaceClasses.has(pin.class))
+        .map(pin => ({ name: pin.name, class: pin.class, type: pin.type.value })),
+    }
+  })
+}
+
 function libraryReferences(upstream, references) {
   const { PLCProjectLibraryRefSchema } = upstream('./src/backend/shared/types/PLC/open-plc')
   if (!Array.isArray(references)) throw new Error('project.json data.libraries must be an array')
@@ -109,5 +126,6 @@ function languageVocabulary(upstream) {
 }
 
 module.exports = {
-  parseArchive, archiveMetadata, libraryCatalog, libraryReferences, namespaceCollision, languageVocabulary,
+  parseArchive, archiveMetadata, libraryCatalog, projectCallableSignatures,
+  libraryReferences, namespaceCollision, languageVocabulary,
 }

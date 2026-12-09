@@ -309,3 +309,26 @@ def test_native_library_pool_membership_change_is_not_available(
     result = native_catalog.installed_library_details(archive.name, archive.version)
     assert result["signatures"] == "unavailable"
     assert "changed during inspection" in str(result["reason"])
+
+
+def test_native_library_registry_must_match_archive_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from conftest import copy_native_library
+
+    from openplc_engineering_mcp.openplc.pou_namespace import library_pool
+
+    path = tmp_path / "standard.stlib"
+    copy_native_library(path)
+    monkeypatch.setenv("OPENPLC_MCP_LIBRARY_ROOTS", str(tmp_path))
+    archive = library_pool().archives[str(path)]
+    registry = tmp_path / "registry.json"
+    registry.write_text(json.dumps({"libraries": {
+        archive.name: {"version": archive.version, "stlibPath": str(path)},
+    }}))
+    assert library_pool().archives[str(path)] == archive
+    registry.write_text(json.dumps({"libraries": {
+        archive.name: {"version": "wrong", "stlibPath": str(path)},
+    }}))
+    with pytest.raises(ToolError, match="registry identity mismatch"):
+        library_pool()

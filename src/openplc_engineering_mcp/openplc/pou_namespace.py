@@ -165,7 +165,9 @@ def library_pool() -> LibraryPool:
                     if not isinstance(manifest, dict):
                         raise ToolError(f"Native library archive has no manifest: {path}")
                     native, exports = _native_archive(raw, path)
-                    if native.name != _name(manifest, str(path)):
+                    if native.name != _name(manifest, str(path)) or (
+                        "version" in manifest and native.version != manifest["version"]
+                    ):
                         raise ToolError(f"Native library manifest identity mismatch: {path}")
                     catalog[str(path)] = native
                     library_names.add(native.name.casefold())
@@ -195,6 +197,9 @@ def library_pool() -> LibraryPool:
             path = Path(raw_path)
             if not path.is_absolute() or path not in archives or not path.is_relative_to(root):
                 raise ToolError(f"Native library registry archive is missing or unsafe: {name}")
+            native = catalog[str(path)]
+            if native.name != name or entry.get("version") != native.version:
+                raise ToolError(f"Native library registry identity mismatch: {name}")
     return LibraryPool(revisions, frozenset(library_names), frozenset(symbols), catalog)
 
 
@@ -228,11 +233,13 @@ def check_native_namespace(
         if library_name.casefold() not in pool.library_names:
             raise ToolError(f"Native library namespace incomplete: missing active library {library_name}")
         version = library.get("version")
-        matches = [
-            archive for archive in pool.archives.values()
-            if archive.name == library_name and (not version or archive.version == version)
-        ]
-        if len(matches) != 1:
+        if version is not None and not isinstance(version, str):
+            raise ToolError(f"Invalid active library version: {library_name}")
+        # The pinned native build selects by name, not version. A different
+        # version with the same name is also ambiguous for mutation, even when
+        # a read-only exact-version signature projection can be identified.
+        matches = [archive for archive in pool.archives.values() if archive.name == library_name]
+        if len(matches) != 1 or (version and matches[0].version != version):
             raise ToolError(
                 f"Native library namespace incomplete: missing or ambiguous active library {library_name}"
             )
