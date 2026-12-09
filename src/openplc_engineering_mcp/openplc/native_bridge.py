@@ -114,8 +114,11 @@ def invoke_native(operation: Operation, source: str, **fields: str) -> Any:
     )
     # Archives can contain large source bodies; retain only a bounded manifest
     # projection keyed by the exact request digest, not the archive contents.
-    cache_key = "library-manifest:" + hashlib.sha256(request.encode("utf-8")).hexdigest()
-    key = (root, node, cache_key if operation == "library_manifest" else request)
+    cache_key = (
+        "library-manifest:" + hashlib.sha256(request.encode("utf-8")).hexdigest()
+        if operation == "library_manifest" else request
+    )
+    key = (root, node, cache_key)
     if cacheable:
         with _CACHE_LOCK:
             if key in _CACHE:

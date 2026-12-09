@@ -1,6 +1,7 @@
 """Shared test fixtures and markers."""
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -171,3 +172,10 @@ def wait_for_process_exit(pids: list[int], timeout: float = 30.0) -> None:
         time.sleep(0.25)
     alive = [pid for pid in pids if pid_alive(pid)]
     raise AssertionError(f"processes did not exit: {alive}")
+
+
+
+def copy_native_library(destination: Path, name: str = "iec-standard-fb.stlib") -> None:
+    """Use a real archive from the mandatory pinned bridge environment."""
+    root = Path(os.environ["OPENPLC_MCP_NATIVE_ROOT"])
+    shutil.copyfile(root / "node_modules" / "strucpp" / "libs" / name, destination)

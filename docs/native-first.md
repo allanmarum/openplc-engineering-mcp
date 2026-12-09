@@ -82,15 +82,15 @@ I/O image inspection, not arbitrary source/model navigation.
 | `pous.py` | POU identity, extension/folder mappings, envelope inspection, revision and atomic writes | `pou-file-extensions.ts`, `pou-text-parser.ts`, POU service | Creation destinations use native mappings; retain discovery, file policy and atomic publication. Test all 14 combinations, exact bytes and invalid identities. |
 | `pou_source.py` | Lossless split, local identity/envelope rules and serializer | `matchPouHeader`, `extractVariablesSection`, `serializePouToText`, signature serializer | Retain exact span preservation and conservative ambiguity rejection until native spans qualify; native serializer roundtrip tested here, not used to rewrite arbitrary formatting. New identities and canonical creation use native validation and serialization. Test CRLF/BOM, untouched sections and malformed envelopes. |
 | `pou_lifecycle.py` | Creation, duplicate/rename/delete, local empty graphical shapes and namespace checks | POU service, native store, `createPouObject` and name-collision actions | Native creation factory and declaration validation; retain workspace and transactional publication. Test no-clobber, name collision and all legal combinations. Public serial LD and acyclic FBD authoring via graph_spec. |
-| `pou_namespace.py` | Library archive interpretation and namespace collision checks | `parseStlibArchive`, `selectBuildLibraryArchives`, `stlibToSystemLibrary`, `elementNameCollision`, `newGlobalNameCollision` | Later replace archive/engineering rules; retain trusted library pool snapshot and fail-closed checks. Test active/missing libraries, namespace and concurrent changes. |
+| `pou_namespace.py` | Library archive interpretation and namespace collision checks | `parseStlibArchive`, `selectBuildLibraryArchives`, `stlibToSystemLibrary`, `elementNameCollision`, `newGlobalNameCollision` | Native archive metadata and callable inventory, native GVL/resource collision checks; retain conservative physical, raw-manifest and trusted-pool safeguards. Test active/missing/ambiguous libraries, namespace and concurrent changes. |
 | `pou_refactor.py` | Conservative exact-span reference change plans | `findAllReferencesToVariable`, datatype and GVL reference helpers, `searchProject` | Retain absence/proof gate and byte patches; later replace semantic discovery. Upstream reference helpers not proven complete for all languages/graphs. Test incomplete analysis refusal and safe rename/delete. |
 | `graphical.py` | Local POU/JSON extraction and graph normalization | Native POU parser, `flow-schemas.ts`, `buildRungFromSpec`, LD/FBD node builders, `restampFlowBlockVariants`, layout | Native body shape recognition, shared lossless source envelope and local domain projection. Test graphical shape, connected rung and pin signatures; Private connected LD and FBD factory/compile probes; Public graph-spec authoring now has timer-network compile evidence. |
 | `variables.py` | POU declarations and resource globals | `parseVariableDeclarations`, `classifyType`, declaration generator, `applyVariablesToText` | **Replaced source grammar**; resource globals now use the native resource schema and stored-text projection. Exact local envelope isolates declarations from opaque body. Test grouped names, multiline, comments, locations, invalid declarations and all languages. |
 | `datatypes.py` | .dt discovery and STRUCT/ENUM/ARRAY parser | `parseDataTypeFromText`, `serializeDataTypeToText` | **Replaced grammar**; retain containment/discovery and result mapping. Native type aliases unsupported. Test roundtrip, name mismatch, fields/arrays and malformed data. |
 | `lexical.py` | Comment/string-aware token spans | `tokenizeStTriviaLine`, `blankTrivia` in variable-declarations | Shared conservative offset scanner recognizes nested comments and IEC escapes; semantic discovery remains separate. Test nested comments, IEC escapes and Unicode offsets before migration; hybrid bodies not ST. |
 | `references.py` | Symbol resolution, read/write/call heuristics and dependency links | variable/data-type/GVL reference helpers, `searchProject`, STruC++ | Later replace native-supported discovery; retain explicit completeness and MCP relation mapping. Do not equate search hits with semantic proof. Test ambiguity and all languages. |
-| `symbols.py` | Engineering symbol inventory, type/library vocabulary | store project model, `IEC_BASE_TYPES`, `stlibToSystemLibrary`, `resolveFunctionBlockPins` | Native built-in vocabulary and bundled signatures; exact optional-archive resolution from the configured pool. Project-level semantic resolution remains partial. Test resource/GVL/library namespaces and missing libraries. |
-| `languages.py` | Local matrix and LD/FBD vocabulary | `pou-file-extensions.ts`, native node builders, flow schemas | Later derive engineering vocabulary; retain MCP-specific supported/blocked capabilities. Test matrix and supported mutations; SFC remains unsupported. |
+| `symbols.py` | Engineering symbol inventory, type/library vocabulary | store project model, `IEC_BASE_TYPES`, `stlibToSystemLibrary`, `resolveFunctionBlockPins` | Native built-in vocabulary and bundled signatures; native reference schema and exact optional-archive resolution from a shared verified pool. Physical POU identity discovery remains scoped. Project-level semantic resolution remains partial. Test resource/GVL/library namespaces and missing libraries. |
+| `languages.py` | Local matrix and LD/FBD vocabulary | `pou-file-extensions.ts`, native node builders, flow schemas | Derive legal kinds/extensions from native constants and file mappings, check native node/placement vocabulary. Retain descriptive metadata and MCP-specific supported/blocked capabilities. Test matrix; SFC remains unsupported. |
 | `execution.py` | Task and Program Instance normalization | Project service, loaded store configuration | Native Task and Instance schemas; retain scoped MCP projection and integer priority guard. Test missing and malformed configuration. |
 | `io.py` | Device board and local pin configuration | CLI `inspect image`, hardware module, `buildIoDiagnostics`, project model | Native device board/pin schemas; explicit current-format guard. CLI image inspection is not equivalent to stored pin configuration. Test active board and pin values. |
 | `lifecycle.py` | CLI create, metadata update, clone/export/import | CLI create, native project service; MCP ZIP is not native | Retain workspace/package/security/transaction rules; later native metadata and engineering validations (including time intervals). Test no-clobber, archive traversal, rollback, native create. |
@@ -107,7 +107,10 @@ roundtrip success does not establish general exact-byte preservation.
 The one-shot TypeScript loading path retains process isolation. A thread-safe
 128-entry LRU caches small successful non-sensitive pure results by exact
 request and trusted installation; requests and results must each fit 64 KiB.
-Whole-project and communication projections are excluded from this cache. Installation identity
+Whole-project and communication projections are excluded from this cache.
+Native library manifest metadata may be cached by exact request SHA-256
+rather than the archive bytes, with the same bounded result size and LRU;
+installation identity is checked before every hit. Installation identity
 is checked even on a hit, and each response is decoded independently. Errors
 are never cached. Cold starts and large operations still pay startup cost;
 performance and a persistent or prebuilt bridge are not yet qualified.
@@ -244,6 +247,40 @@ an atomic filesystem snapshot.
 Native search and analysis evidence are capped at 250 returned entries per
 collection. Full mixed-language semantic resolution and online operations
 are not claimed.
+
+### Symbols, libraries and language capabilities (D4 stage 4)
+
+The native archive parser supplies the trusted-pool manifest identity,
+version and callable/export inventory. The same parsed archive format feeds
+the existing native system-library and FB pin projection. Scoped library
+discovery validates project opt-in references with the native schema and
+resolves them against a shared pool snapshot; exact names/versions and a
+unique archive are required for an available signature result. An absent
+version requires a unique name. The pool is rescanned before reporting
+signatures to detect changes and newly introduced duplicates. Missing,
+ambiguous, invalid and unconfigured archives remain explicit. Native
+signature metadata does not establish that a callable can be compiled with
+the currently enabled libraries or resolved uniquely in a particular body.
+The MCP deliberately enforces exact requested versions for qualification,
+even though the pinned native build selects installed archives by name.
+
+Namespace checks invoke the Editor's `elementNameCollision` for the
+persisted GVL and resource-global names and native library callable
+inventory. The generated GVL backing type is now reserved. Physical source
+and datatype identities, unreadable artifacts, HMI/device/EtherCAT names,
+raw manifest exports, exact revision checks and transaction policy remain
+conservative Python guards. Native archive failure blocks identity
+mutation; no code or library contents are executed. This is not a complete
+semantic binding or compiler availability proof.
+
+Language kinds and file extensions come from native UI constants and
+extension helpers, including the SFC stub without an extension. LD/FBD
+node kinds and LD placement variants are checked against the pinned node
+schemas and placement catalog. The FBD enum's `connection` spelling is
+not the actual public connector/continuation placement vocabulary.
+Descriptive port metadata and qualification states stay MCP policy;
+recognition never implies runtime support or unrestricted graphical writes.
+The current 27 public schemas remain unchanged.
 
 ### Simulator and debugger development evidence
 

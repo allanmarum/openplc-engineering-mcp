@@ -174,7 +174,8 @@ def list_symbols(
         "editor keyword-only entries may have no signature.",
         "Opt-in library signatures require a uniquely matched archive in the configured native pool; "
         "missing, ambiguous or invalid archives are reported explicitly.",
-        "Library signatures are declaration metadata, not proof of compiler availability or unique symbol binding.",
+        "Library signatures are declaration metadata, not proof of compiler availability "
+        "or unique symbol binding.",
         "Dynamic Python/C++ references are not resolved.",
     ]
 

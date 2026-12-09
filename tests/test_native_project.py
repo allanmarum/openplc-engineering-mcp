@@ -10,6 +10,7 @@ from openplc_engineering_mcp.openplc import native_project
 from openplc_engineering_mcp.openplc.datatypes import list_datatypes
 from openplc_engineering_mcp.openplc.execution import get_execution_configuration
 from openplc_engineering_mcp.openplc.io import get_io_configuration
+from openplc_engineering_mcp.openplc.native_catalog import inspect_library_references
 from openplc_engineering_mcp.openplc.native_project import capture_native_project, inspect_native_project
 from openplc_engineering_mcp.openplc.overview import get_project_overview
 from openplc_engineering_mcp.openplc.project import validate_project
@@ -74,6 +75,9 @@ def test_native_project_model_projection_and_revision(project: Path) -> None:
     assert model["resource"]["globalVariables"] == []
     assert model["globalVariableLists"] == []
     assert model["libraries"] == []
+    assert model["inspection"]["libraries"] == inspect_library_references(
+        json.loads((project / "project.json").read_text())
+    )
     assert model["servers"] == []
     assert model["remoteDevices"] == []
     assert isinstance(model["deviceConfiguration"], dict)

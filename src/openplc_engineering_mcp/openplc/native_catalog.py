@@ -113,7 +113,12 @@ def installed_libraries_details(refs: list[LibraryReference]) -> list[dict[str, 
         return [{"signatures": "not_available_without_editor_library_pool"} for _ in refs]
     try:
         pool = library_pool()
-        details = [_resolve(pool, ref["name"], ref["version"]) for ref in refs]
+        details: list[dict[str, object]] = []
+        for ref in refs:
+            try:
+                details.append(_resolve(pool, ref["name"], ref["version"]))
+            except (OSError, UnicodeError, ToolError) as exc:
+                details.append({"signatures": "unavailable", "reason": str(exc)})
         # Verify membership as well as bytes: a new duplicate archive can
         # invalidate the uniqueness of a previously selected library.
         if library_pool() != pool:

@@ -612,7 +612,8 @@ def get_supported_languages() -> SupportedLanguagesResult:
             "capability does not imply an independent compiler frontend.",
             "Runtime behavioral qualification is NOT_YET_QUALIFIED for this offline feature.",
             "D4 draft: guarded creation and field edits, limited graph-spec authoring; lifecycle incomplete.",
-            "Native language constants, file mappings, node schemas and placement catalog are checked at inspection.",
+            "Native language constants, file mappings, node schemas and placement catalog "
+            "are checked at inspection.",
             "SFC is recognized as an upstream identifier but is not a supported current-format "
             "POU body for load, save, MCP inspection, or real compilation.",
         ],

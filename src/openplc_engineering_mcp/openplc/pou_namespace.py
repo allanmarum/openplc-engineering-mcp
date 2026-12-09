@@ -79,7 +79,7 @@ class LibraryPool:
 
 def read_pool_file(path: Path) -> bytes:
     """Read trusted data with a bound; reject links and non-regular files."""
-    if path.is_symlink() or not path.is_file():
+    if path.is_symlink() or not path.is_file() or path.resolve(strict=True) != path:
         raise ToolError(f"Unsafe native library file: {path}")
     with path.open("rb") as handle:
         raw = handle.read(_MAX_ARCHIVE_BYTES + 1)
@@ -233,7 +233,9 @@ def check_native_namespace(
             if archive.name == library_name and (not version or archive.version == version)
         ]
         if len(matches) != 1:
-            raise ToolError(f"Native library namespace incomplete: missing or ambiguous active library {library_name}")
+            raise ToolError(
+                f"Native library namespace incomplete: missing or ambiguous active library {library_name}"
+            )
 
     reserved: set[str] = set()
     for key in ("servers", "remoteDevices"):

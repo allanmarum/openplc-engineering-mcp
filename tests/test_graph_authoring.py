@@ -8,6 +8,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+from conftest import copy_native_library
 from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.compiler import compile_project
@@ -55,7 +56,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("OPENPLC_MCP_WORKSPACE_ROOTS", str(tmp_path))
     pool = tmp_path / "pool"
     pool.mkdir()
-    (pool / "standard.stlib").write_text(json.dumps({"manifest": {"name": "standard"}}))
+    copy_native_library(pool / "standard.stlib")
     monkeypatch.setenv("OPENPLC_MCP_LIBRARY_ROOTS", str(pool))
     root = tmp_path / "project"
     (root / "pous/programs").mkdir(parents=True)

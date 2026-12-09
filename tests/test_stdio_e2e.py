@@ -12,7 +12,7 @@ from pathlib import Path
 
 import anyio
 import pytest
-from conftest import wait_for_cli_invocations, wait_for_process_exit
+from conftest import copy_native_library, wait_for_cli_invocations, wait_for_process_exit
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
@@ -34,7 +34,7 @@ async def test_stdio_project_round_trip(tmp_path: Path) -> None:
     (tmp_path / "pous" / "function-blocks").mkdir()
     pool = tmp_path / "library-pool"
     pool.mkdir()
-    (pool / "standard.stlib").write_text(json.dumps({"manifest": {"name": "standard"}}))
+    copy_native_library(pool / "standard.stlib")
     replacement = "PROGRAM MAIN\n    (* Updated through stdio: ação *)\nEND_PROGRAM\n"
     arguments = {"project_path": str(tmp_path), "pou_name": "MAIN"}
     server = StdioServerParameters(
