@@ -90,6 +90,8 @@ function main() {
       return catalog.archiveMetadata(catalog.parseArchive(upstream, request.source))
     case 'library_references':
       return catalog.libraryReferences(upstream, JSON.parse(request.source))
+    case 'library_selection':
+      return catalog.selectOptInArchives(upstream, JSON.parse(request.source))
     case 'namespace_collision':
       return catalog.namespaceCollision(upstream, JSON.parse(request.source), request.name)
     case 'language_vocabulary':

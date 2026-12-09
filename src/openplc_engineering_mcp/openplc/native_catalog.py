@@ -9,7 +9,12 @@ from typing import TypedDict, cast
 from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.native_bridge import invoke_native
-from openplc_engineering_mcp.openplc.pou_namespace import LibraryPool, library_pool, read_pool_file
+from openplc_engineering_mcp.openplc.pou_namespace import (
+    LibraryPool,
+    library_pool,
+    read_pool_file,
+    select_declared_archives,
+)
 
 
 class Signature(TypedDict):
@@ -113,10 +118,16 @@ def installed_libraries_details(refs: list[LibraryReference]) -> list[dict[str, 
         return [{"signatures": "not_available_without_editor_library_pool"} for _ in refs]
     try:
         pool = library_pool()
+        selected = select_declared_archives(pool, [ref["name"] for ref in refs])
         details: list[dict[str, object]] = []
         for ref in refs:
             try:
-                details.append(_resolve(pool, ref["name"], ref["version"]))
+                detail = _resolve(pool, ref["name"], ref["version"])
+                if detail["signatures"] == "available" and ref["name"] not in selected:
+                    # An exact version can identify archive metadata even when
+                    # the active build name is not uniquely selectable.
+                    detail["reason"] = "exact archive metadata only; active library name is ambiguous"
+                details.append(detail)
             except (OSError, UnicodeError, ToolError) as exc:
                 details.append({"signatures": "unavailable", "reason": str(exc)})
         # Verify membership as well as bytes: a new duplicate archive can

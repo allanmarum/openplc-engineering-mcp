@@ -219,6 +219,26 @@ def test_create_rejects_ambiguous_active_library(project: Path) -> None:
         create_pou(str(project), "Demo", "program", "st", True)
 
 
+def test_create_rejects_active_library_version_mismatch(project: Path) -> None:
+    archive = next(iter(library_pool().archives.values()))
+    metadata = project / "project.json"
+    document = json.loads(metadata.read_text())
+    document["data"] = {"libraries": [{"name": archive.name, "version": "999.0.0"}]}
+    metadata.write_text(json.dumps(document))
+    with pytest.raises(ToolError, match="missing or ambiguous active library"):
+        create_pou(str(project), "Demo", "program", "st", True)
+    assert not list((project / "pous" / "programs").iterdir())
+
+
+def test_create_accepts_unique_native_active_library(project: Path) -> None:
+    archive = next(iter(library_pool().archives.values()))
+    metadata = project / "project.json"
+    document = json.loads(metadata.read_text())
+    document["data"] = {"libraries": [{"name": archive.name, "version": archive.version}]}
+    metadata.write_text(json.dumps(document))
+    assert create_pou(str(project), "Demo", "program", "st", True)["name"] == "Demo"
+
+
 def test_create_rejects_invalid_native_archive(project: Path) -> None:
     invalid = project.parent / "library-pool" / "invalid.stlib"
     invalid.write_text(json.dumps({"manifest": {"name": "bad", "version": "1", "functions": [None]}}))

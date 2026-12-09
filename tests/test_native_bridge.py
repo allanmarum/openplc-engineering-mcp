@@ -332,3 +332,64 @@ def test_native_library_registry_must_match_archive_identity(
     }}))
     with pytest.raises(ToolError, match="registry identity mismatch"):
         library_pool()
+
+
+def test_native_opt_in_selection_and_ambiguous_version_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from conftest import copy_native_library
+
+    from openplc_engineering_mcp.openplc.native_catalog import installed_library_details
+    from openplc_engineering_mcp.openplc.pou_namespace import library_pool, select_declared_archives
+
+    standard = tmp_path / "standard.stlib"
+    optional = tmp_path / "optional.stlib"
+    copy_native_library(standard)
+    copy_native_library(optional, "oscat-basic.stlib")
+    monkeypatch.setenv("OPENPLC_MCP_LIBRARY_ROOTS", str(tmp_path))
+    pool = library_pool()
+    first = pool.archives[str(standard)]
+    second = pool.archives[str(optional)]
+    selected = select_declared_archives(pool, [second.name, "missing", first.name, second.name])
+    assert list(selected) == [second.name, first.name]
+    assert selected[second.name] == second
+    assert select_declared_archives(pool, []) == {}
+
+    alternate = json.loads(optional.read_text(encoding="utf-8"))
+    alternate["manifest"]["version"] = "999.0.0"
+    (tmp_path / "alternate.stlib").write_text(json.dumps(alternate), encoding="utf-8")
+    pool = library_pool()
+    assert select_declared_archives(pool, [second.name, first.name]) == {first.name: first}
+    detail = installed_library_details(second.name, second.version)
+    assert detail["signatures"] == "available"
+    assert detail["reason"] == "exact archive metadata only; active library name is ambiguous"
+    assert installed_library_details(second.name, None)["signatures"] == "missing_or_ambiguous_installed_archive"
+
+
+def test_native_selection_rejects_an_incomplete_response(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from conftest import copy_native_library
+
+    from openplc_engineering_mcp.openplc import pou_namespace
+
+    copy_native_library(tmp_path / "standard.stlib")
+    monkeypatch.setenv("OPENPLC_MCP_LIBRARY_ROOTS", str(tmp_path))
+    pool = pou_namespace.library_pool()
+    name = next(iter(pool.archives.values())).name
+    monkeypatch.setattr(pou_namespace, "invoke_native", lambda *args, **kwargs: {"archives": [], "missing": []})
+    with pytest.raises(ToolError, match="Incomplete native library selection result"):
+        pou_namespace.select_declared_archives(pool, [name])
+
+
+def test_library_catalog_refuses_ambiguous_function_block_declarations(tmp_path: Path) -> None:
+    from conftest import copy_native_library
+
+    path = tmp_path / "standard.stlib"
+    copy_native_library(path)
+    archive = json.loads(path.read_text(encoding="utf-8"))
+    block = dict(archive["manifest"]["functionBlocks"][0])
+    block["name"] = block["name"].lower()
+    archive["manifest"]["functionBlocks"].append(block)
+    with pytest.raises(ToolError):
+        invoke_native("library_catalog", json.dumps(archive))

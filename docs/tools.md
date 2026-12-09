@@ -409,7 +409,7 @@ Supported `kinds`:
 | `communication_object` | Native server and remote-device models from canonical split JSON files (including OPC-UA node bindings and Modbus I/O points when present); existing embedded collections only when split files are absent |
 | `pou` | Current-format POUs |
 
-Built-in names use the pinned IEC registry and editor keyword table. Built-in callable entries include `detail.signatures` from native bundled `.stlib` archives and pin resolvers; keyword-only entries may have an empty signature list. Optional library references expose native callable signatures in `detail.pous` when a unique installed archive matches the declared name/version. Otherwise `detail.signatures` reports the explicit unconfigured, missing/ambiguous or unavailable status.
+Built-in names use the pinned IEC registry and editor keyword table. Built-in callable entries include `detail.signatures` from native bundled `.stlib` archives and pin resolvers; keyword-only entries may have an empty signature list. Optional library references expose native callable signatures in `detail.pous` when a unique installed archive matches the declared name/version. Otherwise `detail.signatures` reports the explicit unconfigured, missing/ambiguous or unavailable status. If an exact-version archive is unique but several installed versions share its name, its available signature metadata includes a reason identifying the ambiguous active name. The scoped native opt-in selector does not imply compiler availability or unique symbol binding.
 
 Unknown `kinds` values are tool errors. Result `completeness` is `partial` because optional library member signatures and dynamic host-language symbols remain partial.
 

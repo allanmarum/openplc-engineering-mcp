@@ -21,6 +21,12 @@ function archiveMetadata(archive) {
 }
 
 function libraryCatalog(upstream, archive) {
+  // The native FB pin resolver returns the first matching block. Refuse an
+  // ambiguous declaration rather than attaching that signature to another FB.
+  const blockNames = archive.manifest.functionBlocks.map(fb => fb.name.toUpperCase())
+  if (new Set(blockNames).size !== blockNames.length) {
+    throw new Error('Ambiguous native library function-block declarations')
+  }
   const library = upstream('./src/frontend/utils/stlib-to-system-library').stlibToSystemLibrary(archive)
   const resolvePins = upstream('./src/frontend/utils/PLC/function-block-pins').resolveFunctionBlockPins
   return library.pous.map(pou => {
@@ -69,6 +75,16 @@ function libraryReferences(upstream, references) {
     if (!result.success) throw new Error(label + ' is invalid under the native OpenPLC schema')
     return { name: result.data.name, version: result.data.version || null }
   })
+}
+
+function selectOptInArchives(upstream, source) {
+  const { selectBuildLibraryArchives } = upstream('./src/backend/shared/library/select-library-archives')
+  // Reuse the native opt-in selection, not the whole build. Python has already
+  // excluded ambiguous names in the operator-configured pool. Passing no
+  // implicit bundled entries keeps this result scoped to explicit references.
+  return selectBuildLibraryArchives([], source.archives.map(archive => ({
+    name: archive.name, archive,
+  })), source.names)
 }
 
 function namespaceCollision(upstream, source, name) {
@@ -127,5 +143,5 @@ function languageVocabulary(upstream) {
 
 module.exports = {
   parseArchive, archiveMetadata, libraryCatalog, projectCallableSignatures,
-  libraryReferences, namespaceCollision, languageVocabulary,
+  libraryReferences, selectOptInArchives, namespaceCollision, languageVocabulary,
 }

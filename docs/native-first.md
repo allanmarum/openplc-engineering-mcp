@@ -264,9 +264,19 @@ signature metadata does not establish that a callable can be compiled with
 the currently enabled libraries or resolved uniquely in a particular body.
 The MCP deliberately enforces exact requested versions for qualification,
 even though the pinned native build selects installed archives by name.
-Identity mutation additionally rejects multiple installed versions of an
-active name. Registry archive paths, names and versions must agree with the
-native parsed archive. Archive reads and native requests are size bounded.
+The private opt-in selection adapter invokes upstream
+`selectBuildLibraryArchives` over verified unique-name metadata, excluding
+ambiguous candidates before the upstream name map. It preserves native
+selection order and deduplication but intentionally does not reconstruct
+the build's implicit bundled archives or claim compiler availability.
+An exact-version signature result can still describe one installed archive
+when another version shares its name; its reason identifies that ambiguity.
+Identity mutation requires a unique active name and a matching requested
+version. Native library signature projection refuses duplicate
+case-insensitive FB names instead of attributing the first native pin
+resolution to multiple declarations. Registry archive paths, names and
+versions must agree with the native parsed archive. Archive reads and native
+requests are size bounded.
 The strict private project model also projects project-defined function
 interfaces and native `resolveFunctionBlockPins` results (formal pins only);
 the public POU symbol still exposes only its documented identity fields.

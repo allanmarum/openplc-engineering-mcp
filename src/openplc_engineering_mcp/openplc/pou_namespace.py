@@ -203,6 +203,46 @@ def library_pool() -> LibraryPool:
     return LibraryPool(revisions, frozenset(library_names), frozenset(symbols), catalog)
 
 
+def select_declared_archives(pool: LibraryPool, names: list[str]) -> dict[str, LibraryArchive]:
+    """Select explicit library names via the native opt-in selector.
+
+    Ambiguous names must not reach the native last-match-wins map. This is
+    selection within the configured pool, not proof of full compiler availability.
+    """
+    if not names:
+        return {}
+    candidates: dict[str, list[LibraryArchive]] = {name: [] for name in names}
+    for archive in pool.archives.values():
+        if archive.name in candidates:
+            candidates[archive.name].append(archive)
+    unique = {name: matches[0] for name, matches in candidates.items() if len(matches) == 1}
+    payload = {
+        "names": names,
+        "archives": [{"name": archive.name, "version": archive.version} for archive in unique.values()],
+    }
+    result = invoke_native("library_selection", json.dumps(payload))
+    if not isinstance(result, dict):
+        raise ToolError("Invalid native library selection result")
+    archives, missing = result.get("archives"), result.get("missing")
+    if not isinstance(archives, list) or not isinstance(missing, list):
+        raise ToolError("Invalid native library selection result")
+    selected: dict[str, LibraryArchive] = {}
+    for entry in archives:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            raise ToolError("Invalid native selected archive")
+        name = entry["name"]
+        if name in selected or name not in unique or entry.get("version") != unique[name].version:
+            raise ToolError("Native library selection differs from the verified pool")
+        selected[name] = unique[name]
+    if (
+        selected.keys() != unique.keys()
+        or not all(isinstance(name, str) for name in missing)
+        or set(missing) != candidates.keys() - unique.keys()
+    ):
+        raise ToolError("Incomplete native library selection result")
+    return selected
+
+
 def _communication_names(record: dict[str, Any], label: str) -> set[str]:
     names = {_name(record, label).casefold()}
     ethercat = record.get("ethercatConfig")
@@ -228,8 +268,10 @@ def check_native_namespace(
         raise ToolError("project.json data must be an object")
     if data.get("pous"):
         raise ToolError("Legacy embedded POUs must be migrated by the Editor before POU mutation")
-    for library in _records(data.get("libraries"), "project.json libraries"):
-        library_name = _name(library, "project.json library")
+    active_libraries = _records(data.get("libraries"), "project.json libraries")
+    active_names = [_name(library, "project.json library") for library in active_libraries]
+    selected = select_declared_archives(pool, active_names)
+    for library, library_name in zip(active_libraries, active_names, strict=True):
         if library_name.casefold() not in pool.library_names:
             raise ToolError(f"Native library namespace incomplete: missing active library {library_name}")
         version = library.get("version")
@@ -238,8 +280,8 @@ def check_native_namespace(
         # The pinned native build selects by name, not version. A different
         # version with the same name is also ambiguous for mutation, even when
         # a read-only exact-version signature projection can be identified.
-        matches = [archive for archive in pool.archives.values() if archive.name == library_name]
-        if len(matches) != 1 or (version and matches[0].version != version):
+        archive = selected.get(library_name)
+        if archive is None or (version and archive.version != version):
             raise ToolError(
                 f"Native library namespace incomplete: missing or ambiguous active library {library_name}"
             )
