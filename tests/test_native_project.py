@@ -95,7 +95,7 @@ def test_native_snapshot_rejects_change_during_bridge(
     project: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def changed(*args: object, **kwargs: object) -> dict[str, object]:
-        (project / "pous/programs/new.st").write_text("PROGRAM new\\nEND_PROGRAM\\n")
+        (project / "pous/programs/new.st").write_text("PROGRAM new\nEND_PROGRAM\n")
         return {"warnings": [], "summary": {}}
 
     monkeypatch.setattr(native_project, "invoke_native", changed)
@@ -115,6 +115,27 @@ def test_native_project_rejects_incomplete_bridge_response(
     monkeypatch.setattr(native_project, "invoke_native", lambda *args, **kwargs: response)
     with pytest.raises(ToolError, match="Invalid native|Incomplete native"):
         inspect_native_project(str(project), include_model=True)
+
+
+def test_native_project_rejects_incomplete_summary(
+    project: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(native_project, "invoke_native", lambda *args, **kwargs: {
+        "warnings": [], "summary": {"name": "NativeProject", "type": "plc-project"},
+    })
+    with pytest.raises(ToolError, match="Invalid native project summary collection"):
+        inspect_native_project(str(project))
+
+
+def test_native_project_warnings_discard_projections(
+    project: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(native_project, "invoke_native", lambda *args, **kwargs: {
+        "warnings": ["incomplete native model"], "summary": {}, "model": {}, "evidence": {},
+    })
+    result = inspect_native_project(str(project), include_model=True, query="state")
+    assert result["warnings"] == ["incomplete native model"]
+    assert not ({"summary", "model", "evidence"} & result.keys())
 
 
 def test_native_project_rejects_duplicate_pous(project: Path) -> None:

@@ -85,7 +85,7 @@ class NativeProjectSnapshot:
     @property
     def snapshot_hash(self) -> str:
         """Private full engineering revision; framed paths and bytes avoid ambiguity."""
-        digest = hashlib.sha256(b"openplc-mcp-native-snapshot-v1\\0")
+        digest = hashlib.sha256(b"openplc-mcp-native-snapshot-v1\0")
         for path, content in sorted(self.files.items()):
             encoded = path.encode("utf-8")
             digest.update(len(encoded).to_bytes(8, "big"))
@@ -164,7 +164,9 @@ def _native_payload(snapshot: NativeProjectSnapshot, *, include_model: bool) -> 
         raise ToolError(f"Invalid native project snapshot: {exc}") from exc
 
 
-def _validate_result(result: Any, *, query: str, include_model: bool) -> dict[str, Any]:
+def _validate_result(
+    result: Any, snapshot: NativeProjectSnapshot, *, query: str, include_model: bool
+) -> dict[str, Any]:
     """Reject missing or ill-shaped bridge projections before consumers can use them."""
     if not isinstance(result, dict):
         raise ToolError("Invalid native project model result")
@@ -181,6 +183,32 @@ def _validate_result(result: Any, *, query: str, include_model: bool) -> dict[st
         required.append("model")
     if any(not isinstance(result.get(key), dict) for key in required):
         raise ToolError("Incomplete native project model result")
+    summary = result["summary"]
+    if summary.get("name") != snapshot.name or summary.get("type") != snapshot.project_type:
+        raise ToolError("Invalid native project summary identity")
+    for key in ("datatypes", "global_variables"):
+        if not isinstance(summary.get(key), list) or not all(isinstance(x, str) for x in summary[key]):
+            raise ToolError("Invalid native project summary collection")
+    for key, fields in (
+        ("pous", ("programs", "function_blocks", "functions")),
+        ("execution", ("tasks", "program_instances")),
+    ):
+        group = summary.get(key)
+        if not isinstance(group, dict) or any(
+            not isinstance(group.get(field), list) or not all(isinstance(x, str) for x in group[field])
+            for field in fields
+        ):
+            raise ToolError("Invalid native project summary collection")
+    io = summary.get("io")
+    if "io" not in summary or (
+        snapshot.project_type == "plc-library" and io is not None
+    ) or (
+        snapshot.project_type == "plc-project" and (
+            not isinstance(io, dict) or not isinstance(io.get("device_board"), str)
+            or type(io.get("mapping_count")) is not int or io["mapping_count"] < 0
+        )
+    ):
+        raise ToolError("Invalid native project I/O summary")
     if include_model:
         model = result["model"]
         arrays = ("pous", "dataTypes", "globalVariableLists", "libraries", "servers", "remoteDevices")
@@ -206,7 +234,7 @@ def inspect_native_project(
     payload = _native_payload(snapshot, include_model=include_model)
     result = invoke_native("project_model", payload, query=query, kind=kind)
     snapshot.verify_current()
-    result = _validate_result(result, query=query, include_model=include_model)
+    result = _validate_result(result, snapshot, query=query, include_model=include_model)
     result["name"] = snapshot.name
     result["type"] = snapshot.project_type
     result["root"] = str(snapshot.root)
