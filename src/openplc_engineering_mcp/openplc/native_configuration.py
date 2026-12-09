@@ -38,7 +38,9 @@ def _invoke(scope: Scope, source: object) -> Any:
 def inspect_resource(project_path: str, scope: Literal["execution", "globals"]) -> Any:
     """Inspect only the requested resource collection(s), including sparse projects."""
     _, _, _, project = load_project_document(project_path)
-    return _invoke(scope, get_configuration_resource(project) or {})
+    resource = get_configuration_resource(project) or {}
+    fields = ("tasks", "instances") if scope == "execution" else ("globalVariables",)
+    return _invoke(scope, {key: resource[key] for key in fields if key in resource})
 
 
 def inspect_gvls(project: dict[str, object]) -> list[dict[str, Any]]:

@@ -101,7 +101,9 @@ def invoke_native(operation: Operation, source: str, **fields: str) -> Any:
         raise ToolError("Native OpenPLC bridge request exceeds the size limit")
     root, node = _configuration()
     # Check installation even on a hit. Never cache failure or a mutable object.
-    cacheable = operation != "build_graph" and len(request) <= _CACHE_ITEM_LIMIT
+    cacheable = operation not in {"build_graph", "project_model"} and len(request) <= _CACHE_ITEM_LIMIT and not (
+        operation == "configuration_projection" and fields.get("scope") == "communication"
+    )
     key = (root, node, request)
     if cacheable:
         with _CACHE_LOCK:

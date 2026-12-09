@@ -114,8 +114,9 @@ function inspectIO(upstream, configuration, mapping) {
   if (!object(configuration)) throw new Error('devices/configuration.json must contain a JSON object')
   // Only the stored selected board is in the public contract; unrelated device fields
   // are intentionally not interpreted by scoped inspection.
-  const board = parsed(deviceConfigurationSchema.pick({ deviceBoard: true }), configuration,
-    'devices/configuration.json')
+  const boardResult = deviceConfigurationSchema.pick({ deviceBoard: true }).safeParse(configuration)
+  if (!boardResult.success) throw new Error('devices/configuration.json deviceBoard must be a string')
+  const board = boardResult.data
   if (Array.isArray(mapping)) {
     throw new Error('Unsupported OpenPLC project format: devices/pin-mapping.json must use per-board mappings')
   }

@@ -8,11 +8,14 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc import native_project
 from openplc_engineering_mcp.openplc.datatypes import list_datatypes
+from openplc_engineering_mcp.openplc.execution import get_execution_configuration
+from openplc_engineering_mcp.openplc.io import get_io_configuration
 from openplc_engineering_mcp.openplc.native_project import capture_native_project, inspect_native_project
 from openplc_engineering_mcp.openplc.overview import get_project_overview
 from openplc_engineering_mcp.openplc.project import validate_project
 from openplc_engineering_mcp.openplc.references import find_references
-from openplc_engineering_mcp.openplc.variables import list_variables
+from openplc_engineering_mcp.openplc.symbols import list_symbols
+from openplc_engineering_mcp.openplc.variables import list_global_variables, list_variables
 
 
 @pytest.fixture
@@ -193,6 +196,96 @@ def test_native_st_semantics(project: Path) -> None:
     assert semantic["status"] == "analysis_errors"
     assert semantic["error_count"] > 0
     assert not semantic["references"]
+
+
+
+def test_native_configuration_projection_parity(project: Path) -> None:
+    metadata = json.loads((project / "project.json").read_text())
+    resource = metadata["data"]["configuration"]["resource"]
+    variable = {
+        "name": "Start", "type": {"definition": "base-type", "value": "BOOL"},
+        "location": "%IX0.0", "documentation": "Start signal", "initialValue": None,
+    }
+    resource["globalVariables"] = [variable]
+    resource["tasks"] = [
+        {"name": "Fast", "triggering": "Cyclic", "interval": "T#20ms", "priority": 0},
+        {"name": "Edge", "triggering": "Interrupt", "interval": "T#50ms", "priority": 1},
+    ]
+    resource["instances"] = [{"name": "Main", "task": "Fast", "program": "main"}]
+    metadata["data"]["globalVariableLists"] = [{
+        "name": "Plant", "variables": [{**variable, "name": "Enabled", "location": ""}],
+        "documentation": "Plant state",
+    }]
+    (project / "project.json").write_text(json.dumps(metadata))
+    (project / "devices/servers").mkdir(parents=True)
+    (project / "devices/remote").mkdir()
+    (project / "devices/configuration.json").write_text(json.dumps({"deviceBoard": "Arduino Uno"}))
+    (project / "devices/pin-mapping.json").write_text(json.dumps({
+        "Arduino Uno": [{"pin": "2", "pinType": "digitalInput", "address": "%IX0.0", "alias": "Start"}],
+        "Arduino Mega": [{"pin": "22", "pinType": "digitalOutput", "address": "%QX0.0"}],
+    }))
+    (project / "devices/servers/Local.json").write_text(json.dumps({
+        "name": "Local", "protocol": "modbus-tcp",
+    }))
+    (project / "devices/remote/Drive.json").write_text(json.dumps({
+        "name": "Drive", "protocol": "modbus-tcp",
+        "modbusTcpConfig": {"timeout": 1000, "ioGroups": [{
+            "id": "g1", "name": "Inputs", "functionCode": "3", "cycleTime": 100,
+            "offset": "0", "length": 1, "errorHandling": "keep-last-value", "ioPoints": [{
+                "id": "p1", "name": "Speed", "type": "WORD", "iecLocation": "%IW0", "alias": "ActualSpeed",
+            }],
+        }]},
+    }))
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    model = inspect_native_project(str(project), include_model=True)
+    assert not model["warnings"], model["warnings"]
+    configuration = model["model"]["inspection"]["configuration"]
+    assert configuration["execution"] == get_execution_configuration(str(project))
+    assert configuration["globals"] == list_global_variables(str(project))
+    assert configuration["io"] == get_io_configuration(str(project))
+    assert configuration["execution"]["tasks"][1]["interval"] is None
+    symbols = list_symbols(str(project), kinds=["communication_object", "global_variable_list", "global_variable"])
+    communication = [item for item in symbols["symbols"] if item["kind"] == "communication_object"]
+    assert communication == sorted(configuration["communication"], key=lambda item: item["qualified_name"])
+    assert communication[0]["detail"]["io_points"] == [{
+        "id": "p1", "name": "Speed", "iecLocation": "%IW0", "alias": "ActualSpeed",
+    }]
+    assert any(item["qualified_name"] == "Plant.Enabled" for item in symbols["symbols"])
+    assert get_project_overview(str(project)) == get_project_overview(str(project), native_model=True)
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+
+def test_scoped_configuration_does_not_require_valid_pous_or_other_collections(project: Path) -> None:
+    metadata = json.loads((project / "project.json").read_text())
+    resource = metadata["data"]["configuration"]["resource"]
+    resource["globalVariables"] = {"invalid": True}
+    resource["tasks"] = [{"name": "Fast", "triggering": "Cyclic", "interval": "T#20ms", "priority": 0}]
+    (project / "project.json").write_text(json.dumps(metadata))
+    (project / "pous/programs/main.st").write_text("not a POU")
+    assert get_execution_configuration(str(project))["tasks"][0]["name"] == "Fast"
+    with pytest.raises(ToolError, match="global variables must be an array"):
+        list_global_variables(str(project))
+    assert get_io_configuration(str(project)) == {"device_board": "OpenPLC Simulator", "io_points": []}
+
+
+def test_malformed_split_communication_does_not_fall_back_to_embedded(project: Path) -> None:
+    metadata = json.loads((project / "project.json").read_text())
+    metadata["data"]["servers"] = [{"name": "Old", "protocol": "modbus-tcp"}]
+    (project / "project.json").write_text(json.dumps(metadata))
+    (project / "devices/servers").mkdir(parents=True)
+    (project / "devices/servers/Bad.json").write_text(json.dumps({"name": "Bad", "protocol": "invalid"}))
+    with pytest.raises(ToolError, match=r"devices/servers/Bad\.json"):
+        list_symbols(str(project), kinds=["communication_object"])
+
+
+def test_native_model_rejects_legacy_pin_name(project: Path) -> None:
+    (project / "devices").mkdir()
+    (project / "devices/pin-mapping.json").write_text(json.dumps({
+        "OpenPLC Simulator": [{"pin": "2", "pinType": "digitalInput", "address": "%IX0.0", "name": "Old"}],
+    }))
+    result = validate_project(str(project), native_model=True)
+    assert not result["valid"]
+    assert any("legacy pin name" in warning for warning in result["warnings"])
 
 
 @pytest.fixture

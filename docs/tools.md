@@ -208,7 +208,7 @@ For a `Cyclic` Task, `interval` preserves the stored IEC `TIME` string exactly. 
 
 Each Program Instance contains its name, Task reference, and Program reference exactly as stored. The MCP does not independently validate those references or evaluate IEC time literals.
 
-A project with no execution configuration returns empty lists. Malformed current-format Task or Program Instance structures are MCP tool errors. The historical `data.configurations` representation is unsupported.
+Task and Program Instance objects are validated using the pinned native schemas, with the public integer priority requirement. A project with no execution configuration returns empty lists. Malformed current-format Task or Program Instance structures are MCP tool errors. The historical `data.configurations` representation is unsupported.
 
 This tool reports the configured project model, not live runtime execution state.
 
@@ -240,7 +240,7 @@ Returns the currently selected device board and only that board's current-format
 }
 ```
 
-The authoritative current-format sources are `devices/configuration.json` for `deviceBoard` and the per-board object in `devices/pin-mapping.json` for `DevicePin` mappings. Mapping entries for inactive boards are editor state and are not returned.
+The authoritative current-format sources are `devices/configuration.json` for `deviceBoard` and the per-board object in `devices/pin-mapping.json` for `DevicePin` mappings. The pinned native board and pin schemas validate stored values, including inactive mappings. Inactive board entries are not returned.
 
 Each I/O point contains only:
 
@@ -381,7 +381,7 @@ Returns the project's resource-level global variables stored under `data.configu
 
 The tool intentionally does not scan POUs for `VAR_GLOBAL` declarations and does not include named global variable lists (`globalVariableLists` / GVLs). Use [`list_symbols`](#list_symbols) for GVL discovery.
 
-A project with no execution configuration or no `globalVariables` returns an empty list. Structurally malformed current-format data is raised as an MCP tool error. Historical configuration and alternate variable representations are unsupported.
+A project with no execution configuration or no `globalVariables` returns an empty list. The pinned native resource-variable schema validates each stored declaration; optional display fields are normalized for the existing MCP output. Structurally malformed current-format data is raised as an MCP tool error. Historical configuration and alternate variable representations are unsupported.
 
 ## `list_symbols`
 
@@ -406,7 +406,7 @@ Supported `kinds`:
 | `task` | Execution Tasks |
 | `program_instance` | Execution Program Instances |
 | `io_alias` | Active-board I/O aliases |
-| `communication_object` | Servers and remote devices (incl. OPC-UA node bindings when present) |
+| `communication_object` | Native server and remote-device models from canonical split JSON files (including OPC-UA node bindings and Modbus I/O points when present); existing embedded collections only when split files are absent |
 | `pou` | Current-format POUs |
 
 Built-in names use the pinned IEC registry and editor keyword table. Built-in callable entries include `detail.signatures` from native bundled `.stlib` archives and pin resolvers; keyword-only entries may have an empty signature list. Optional library references expose native callable signatures in `detail.pous` when a unique installed archive matches the declared name/version. Otherwise `detail.signatures` reports the explicit unconfigured, missing/ambiguous or unavailable status.
