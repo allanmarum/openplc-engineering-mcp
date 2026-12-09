@@ -363,7 +363,8 @@ def test_native_opt_in_selection_and_ambiguous_version_metadata(
     detail = installed_library_details(second.name, second.version)
     assert detail["signatures"] == "available"
     assert detail["reason"] == "exact archive metadata only; active library name is ambiguous"
-    assert installed_library_details(second.name, None)["signatures"] == "missing_or_ambiguous_installed_archive"
+    unspecified = installed_library_details(second.name, None)
+    assert unspecified["signatures"] == "missing_or_ambiguous_installed_archive"
 
 
 def test_native_selection_rejects_an_incomplete_response(
@@ -377,7 +378,9 @@ def test_native_selection_rejects_an_incomplete_response(
     monkeypatch.setenv("OPENPLC_MCP_LIBRARY_ROOTS", str(tmp_path))
     pool = pou_namespace.library_pool()
     name = next(iter(pool.archives.values())).name
-    monkeypatch.setattr(pou_namespace, "invoke_native", lambda *args, **kwargs: {"archives": [], "missing": []})
+    monkeypatch.setattr(
+        pou_namespace, "invoke_native", lambda *args, **kwargs: {"archives": [], "missing": []},
+    )
     with pytest.raises(ToolError, match="Incomplete native library selection result"):
         pou_namespace.select_declared_archives(pool, [name])
 

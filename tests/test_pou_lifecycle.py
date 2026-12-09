@@ -219,6 +219,21 @@ def test_create_rejects_ambiguous_active_library(project: Path) -> None:
         create_pou(str(project), "Demo", "program", "st", True)
 
 
+def test_create_rejects_multiple_active_library_versions(project: Path) -> None:
+    pool = project.parent / "library-pool"
+    archive = next(iter(library_pool().archives.values()))
+    alternate = json.loads((pool / "standard.stlib").read_text(encoding="utf-8"))
+    alternate["manifest"]["version"] = "999.0.0"
+    (pool / "alternate.stlib").write_text(json.dumps(alternate), encoding="utf-8")
+    metadata = project / "project.json"
+    document = json.loads(metadata.read_text())
+    document["data"] = {"libraries": [{"name": archive.name, "version": archive.version}]}
+    metadata.write_text(json.dumps(document))
+    with pytest.raises(ToolError, match="missing or ambiguous active library"):
+        create_pou(str(project), "Demo", "program", "st", True)
+    assert not list((project / "pous" / "programs").iterdir())
+
+
 def test_create_rejects_active_library_version_mismatch(project: Path) -> None:
     archive = next(iter(library_pool().archives.values()))
     metadata = project / "project.json"
