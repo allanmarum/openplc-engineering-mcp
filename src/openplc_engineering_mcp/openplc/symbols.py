@@ -1,6 +1,6 @@
 """Project engineering symbol discovery for read-oriented navigation."""
 
-from typing import Literal, TypedDict
+from typing import Literal, TypedDict, cast
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -8,6 +8,7 @@ from openplc_engineering_mcp.openplc.datatypes import list_datatypes
 from openplc_engineering_mcp.openplc.execution import get_execution_configuration
 from openplc_engineering_mcp.openplc.io import get_io_configuration
 from openplc_engineering_mcp.openplc.native_catalog import builtin_catalog, installed_library_details
+from openplc_engineering_mcp.openplc.native_configuration import inspect_communication, inspect_gvls
 from openplc_engineering_mcp.openplc.project import load_project_document
 from openplc_engineering_mcp.openplc.variables import (
     VariableInfo,
@@ -75,82 +76,33 @@ def _variable_detail(variable: VariableInfo) -> dict[str, object]:
     }
 
 
-def _project_variable_detail(value: object) -> dict[str, object]:
-    if not isinstance(value, dict):
-        return {}
-    type_obj = value.get("type")
-    declared = ""
-    if isinstance(type_obj, dict) and isinstance(type_obj.get("value"), str):
-        declared = type_obj["value"]
-    location = value.get("location")
-    initial = value.get("initialValue")
-    documentation = value.get("documentation")
-    return {
-        "class": "global",
-        "type": declared,
-        "location": location if isinstance(location, str) and location else None,
-        "initial_value": initial if isinstance(initial, str) and initial else None,
-        "documentation": documentation if isinstance(documentation, str) and documentation else None,
-    }
-
-
 def _gvl_symbols(project: dict[str, object]) -> list[SymbolInfo]:
-    data = project.get("data")
-    if not isinstance(data, dict):
-        return []
-    lists = data.get("globalVariableLists")
-    if lists is None:
-        return []
-    if not isinstance(lists, list):
-        raise ToolError("project.json data.globalVariableLists must be an array")
-
     symbols: list[SymbolInfo] = []
-    for index, entry in enumerate(lists):
-        if not isinstance(entry, dict):
-            raise ToolError(f"global variable list at index {index} is not an object")
-        name = entry.get("name")
-        if not isinstance(name, str) or not name.strip():
-            raise ToolError(f"global variable list at index {index} is missing a name")
-        gvl_name = name.strip()
-        variables = entry.get("variables")
-        if variables is None:
-            variables = []
-        if not isinstance(variables, list):
-            raise ToolError(f'global variable list "{gvl_name}" variables must be an array')
-        qualifier = entry.get("qualifier")
-        documentation = entry.get("documentation")
-        symbols.append(
-            {
-                "kind": "global_variable_list",
-                "name": gvl_name,
-                "qualified_name": gvl_name,
-                "detail": {
-                    "qualifier": qualifier if isinstance(qualifier, str) and qualifier else None,
-                    "documentation": (
-                        documentation if isinstance(documentation, str) and documentation else None
-                    ),
-                    "variable_count": len(variables),
-                },
-            }
-        )
+    for entry in inspect_gvls(project):
+        name = entry["name"]
+        variables = entry["variables"]
+        symbols.append({
+            "kind": "global_variable_list",
+            "name": name,
+            "qualified_name": name,
+            "detail": {
+                "qualifier": entry["qualifier"],
+                "documentation": entry["documentation"],
+                "variable_count": len(variables),
+            },
+        })
         for item in variables:
-            if not isinstance(item, dict):
-                continue
-            member = item.get("name")
-            if not isinstance(member, str) or not member.strip():
-                continue
-            symbols.append(
-                {
-                    "kind": "global_variable",
-                    "name": member.strip(),
-                    "qualified_name": f"{gvl_name}.{member.strip()}",
-                    "detail": {
-                        **_project_variable_detail(item),
-                        "container": "global_variable_list",
-                        "container_name": gvl_name,
-                    },
-                }
-            )
+            member = item["name"]
+            symbols.append({
+                "kind": "global_variable",
+                "name": member,
+                "qualified_name": f"{name}.{member}",
+                "detail": {
+                    **_variable_detail(cast(VariableInfo, item)),
+                    "container": "global_variable_list",
+                    "container_name": name,
+                },
+            })
     return symbols
 
 
@@ -182,96 +134,6 @@ def _library_symbols(project: dict[str, object]) -> list[SymbolInfo]:
                     "scope": "opt_in",
                     **installed_library_details(name.strip(), version),
                 },
-            }
-        )
-    return symbols
-
-
-def _communication_symbols(project: dict[str, object]) -> list[SymbolInfo]:
-    data = project.get("data")
-    if not isinstance(data, dict):
-        return []
-    symbols: list[SymbolInfo] = []
-
-    servers = data.get("servers")
-    if servers is None:
-        servers = []
-    if not isinstance(servers, list):
-        raise ToolError("project.json data.servers must be an array")
-    for index, server in enumerate(servers):
-        if not isinstance(server, dict):
-            raise ToolError(f"server at index {index} is not an object")
-        protocol = server.get("protocol")
-        name = server.get("name") or f"server-{index}"
-        if not isinstance(name, str):
-            name = f"server-{index}"
-        detail: dict[str, object] = {
-            "protocol": protocol if isinstance(protocol, str) else None,
-            "object_type": "server",
-        }
-        address_space = None
-        config = server.get("config")
-        if isinstance(config, dict):
-            address_space = config.get("addressSpace")
-        if isinstance(address_space, dict):
-            nodes = address_space.get("nodes")
-            if isinstance(nodes, list):
-                detail["opcua_nodes"] = [
-                    {
-                        "nodeId": node.get("nodeId") if isinstance(node, dict) else None,
-                        "pouName": node.get("pouName") if isinstance(node, dict) else None,
-                        "variablePath": node.get("variablePath") if isinstance(node, dict) else None,
-                    }
-                    for node in nodes
-                    if isinstance(node, dict)
-                ]
-        symbols.append(
-            {
-                "kind": "communication_object",
-                "name": name,
-                "qualified_name": f"server/{name}",
-                "detail": detail,
-            }
-        )
-
-    remotes = data.get("remoteDevices")
-    if remotes is None:
-        remotes = []
-    if not isinstance(remotes, list):
-        raise ToolError("project.json data.remoteDevices must be an array")
-    for index, remote in enumerate(remotes):
-        if not isinstance(remote, dict):
-            raise ToolError(f"remote device at index {index} is not an object")
-        protocol = remote.get("protocol")
-        name = remote.get("name") or f"remote-{index}"
-        if not isinstance(name, str):
-            name = f"remote-{index}"
-        detail = {
-            "protocol": protocol if isinstance(protocol, str) else None,
-            "object_type": "remote_device",
-        }
-        config = remote.get("config")
-        if isinstance(config, dict):
-            io_groups = config.get("ioGroups")
-            if isinstance(io_groups, list):
-                detail["io_points"] = [
-                    {
-                        "id": point.get("id") if isinstance(point, dict) else None,
-                        "name": point.get("name") if isinstance(point, dict) else None,
-                        "iecLocation": point.get("iecLocation") if isinstance(point, dict) else None,
-                        "alias": point.get("alias") if isinstance(point, dict) else None,
-                    }
-                    for group in io_groups
-                    if isinstance(group, dict)
-                    for point in (group.get("points") or group.get("ioPoints") or [])
-                    if isinstance(point, dict)
-                ]
-        symbols.append(
-            {
-                "kind": "communication_object",
-                "name": name,
-                "qualified_name": f"remote/{name}",
-                "detail": detail,
             }
         )
     return symbols
@@ -321,7 +183,6 @@ def list_symbols(
         selected = set(_KIND_SET)
 
     root, _, _, project = load_project_document(project_path)
-    del root
 
     limitations: list[str] = [
         "Built-in names and available signatures come from the pinned native registry and bundled archives; "
@@ -460,7 +321,7 @@ def list_symbols(
                 )
 
     if "communication_object" in selected:
-        symbols.extend(_communication_symbols(project))
+        symbols.extend(cast(list[SymbolInfo], inspect_communication(root, project)))
 
     if "pou" in selected:
         symbols.extend(_pou_symbols(project_path))

@@ -223,6 +223,11 @@ def _validate_result(
             not isinstance(inspection.get(key), list) for key in ("pouInterfaces", "datatypes")
         ):
             raise ToolError("Invalid native inspection projections")
+        configuration = inspection.get("configuration")
+        if not isinstance(configuration, dict) or any(
+            key not in configuration for key in ("execution", "globals", "gvls", "io", "communication")
+        ):
+            raise ToolError("Invalid native configuration projections")
         resource = model.get("resource")
         if not isinstance(resource, dict) or any(
             not isinstance(resource.get(key), list) for key in ("tasks", "instances", "globalVariables")

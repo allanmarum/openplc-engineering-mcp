@@ -65,6 +65,8 @@ function main() {
   switch (request.operation) {
     case 'project_model':
       return require('./native_project.cjs').inspectProject(upstream, request)
+    case 'configuration_projection':
+      return require('./native_configuration.cjs').inspectConfiguration(upstream, request)
     case 'build_graph': {
       identity(request.name, request.kind, request.language)
       const variables = request.source.trim() ? declarations(request.source, true) : []

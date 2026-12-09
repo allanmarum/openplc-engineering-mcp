@@ -3,6 +3,7 @@
 
 const { isDeepStrictEqual } = require('node:util')
 const { inspectPouHeader, projectVariable, projectDatatype } = require('./native_inspection.cjs')
+const { inspectExecution, inspectGlobals, inspectGvls, inspectIO, projectCommunication } = require('./native_configuration.cjs')
 
 // The native semantic analyzer does not execute or generate program code.
 // Restrict the input to a self-contained ST source set; translating other
@@ -103,7 +104,21 @@ function inspectProject(upstream, request) {
   store.getState().projectActions.setProject({ meta: parsed.meta, data: parsed.projectData })
   const { data } = store.getState().project
   const resource = data.configurations.resource
-  const board = parsed.deviceConfiguration?.deviceBoard
+  const schemas = upstream('./src/backend/shared/types/PLC/open-plc')
+  let configuration
+  try {
+    const stored = JSON.parse(raw.projectJson).data
+    configuration = {
+      execution: inspectExecution(schemas, resource),
+      globals: inspectGlobals(schemas, stored.configuration.resource),
+      gvls: inspectGvls(schemas, stored.globalVariableLists ?? []),
+      io: type === 'plc-library' ? null : inspectIO(upstream,
+        raw.deviceConfig ? JSON.parse(raw.deviceConfig) : {}, raw.pinMapping ? JSON.parse(raw.pinMapping) : {}),
+      communication: projectCommunication(data.servers || [], data.remoteDevices || []),
+    }
+  } catch (error) {
+    return { warnings: ['Native configuration projection failed: ' + error.message] }
+  }
   const summary = {
     name, type,
     pous: {
@@ -112,14 +127,14 @@ function inspectProject(upstream, request) {
       functions: data.pous.filter(p => p.pouType === 'function').map(p => p.name),
     },
     datatypes: data.dataTypes.map(d => d.name),
-    global_variables: resource.globalVariables.map(v => v.name),
+    global_variables: configuration.globals.map(v => v.name),
     execution: {
-      tasks: resource.tasks.map(t => t.name),
-      program_instances: resource.instances.map(i => i.name),
+      tasks: configuration.execution.tasks.map(t => t.name),
+      program_instances: configuration.execution.program_instances.map(i => i.name),
     },
-    io: type === 'plc-library' ? null : {
-      device_board: board,
-      mapping_count: (parsed.devicePinMapping?.[board] || []).length,
+    io: configuration.io === null ? null : {
+      device_board: configuration.io.device_board,
+      mapping_count: configuration.io.io_points.length,
     },
   }
   const projection = { warnings, summary }
@@ -142,6 +157,7 @@ function inspectProject(upstream, request) {
           variables: p.interface.variables.map(projectVariable),
         })),
         datatypes: data.dataTypes.map(projectDatatype),
+        configuration,
       },
     }
   }
