@@ -3,6 +3,7 @@
 
 const { isDeepStrictEqual } = require('node:util')
 const { inspectPouHeader, projectVariable, projectDatatype } = require('./native_inspection.cjs')
+const { libraryReferences } = require('./native_catalog.cjs')
 const { inspectExecution, inspectGlobals, inspectGvls, inspectIO, projectCommunication } = require('./native_configuration.cjs')
 
 // The native semantic analyzer does not execute or generate program code.
@@ -157,6 +158,7 @@ function inspectProject(upstream, request) {
           variables: p.interface.variables.map(projectVariable),
         })),
         datatypes: data.dataTypes.map(projectDatatype),
+        libraries: libraryReferences(upstream, data.libraries || []),
         configuration,
       },
     }

@@ -7,7 +7,11 @@ from mcp.server.mcpserver.exceptions import ToolError
 from openplc_engineering_mcp.openplc.datatypes import list_datatypes
 from openplc_engineering_mcp.openplc.execution import get_execution_configuration
 from openplc_engineering_mcp.openplc.io import get_io_configuration
-from openplc_engineering_mcp.openplc.native_catalog import builtin_catalog, installed_library_details
+from openplc_engineering_mcp.openplc.native_catalog import (
+    builtin_catalog,
+    inspect_library_references,
+    installed_libraries_details,
+)
 from openplc_engineering_mcp.openplc.native_configuration import inspect_communication, inspect_gvls
 from openplc_engineering_mcp.openplc.project import load_project_document
 from openplc_engineering_mcp.openplc.variables import (
@@ -107,43 +111,24 @@ def _gvl_symbols(project: dict[str, object]) -> list[SymbolInfo]:
 
 
 def _library_symbols(project: dict[str, object]) -> list[SymbolInfo]:
-    data = project.get("data")
-    if not isinstance(data, dict):
-        return []
-    libraries = data.get("libraries")
-    if libraries is None:
-        return []
-    if not isinstance(libraries, list):
-        raise ToolError("project.json data.libraries must be an array")
-    symbols: list[SymbolInfo] = []
-    for index, entry in enumerate(libraries):
-        if not isinstance(entry, dict):
-            raise ToolError(f"library reference at index {index} is not an object")
-        name = entry.get("name")
-        version = entry.get("version")
-        if not isinstance(name, str) or not name.strip():
-            raise ToolError(f"library reference at index {index} is missing a name")
-        version = version if isinstance(version, str) and version else None
-        symbols.append(
-            {
-                "kind": "library",
-                "name": name.strip(),
-                "qualified_name": name.strip(),
-                "detail": {
-                    "version": version,
-                    "scope": "opt_in",
-                    **installed_library_details(name.strip(), version),
-                },
-            }
-        )
-    return symbols
+    references = inspect_library_references(project)
+    details = installed_libraries_details(references)
+    return [
+        {
+            "kind": "library",
+            "name": ref["name"],
+            "qualified_name": ref["name"],
+            "detail": {"version": ref["version"], "scope": "opt_in", **detail},
+        }
+        for ref, detail in zip(references, details, strict=True)
+    ]
 
 
 def _pou_symbols(project_path: str) -> list[SymbolInfo]:
-    from openplc_engineering_mcp.openplc.pous import list_pous
+    from openplc_engineering_mcp.openplc.pous import list_pou_identities
 
     symbols: list[SymbolInfo] = []
-    for pou in list_pous(project_path):
+    for pou in list_pou_identities(project_path):
         symbols.append(
             {
                 "kind": "pou",
@@ -189,6 +174,7 @@ def list_symbols(
         "editor keyword-only entries may have no signature.",
         "Opt-in library signatures require a uniquely matched archive in the configured native pool; "
         "missing, ambiguous or invalid archives are reported explicitly.",
+        "Library signatures are declaration metadata, not proof of compiler availability or unique symbol binding.",
         "Dynamic Python/C++ references are not resolved.",
     ]
 

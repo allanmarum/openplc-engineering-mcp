@@ -9,6 +9,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { createRequire } = require('node:module')
 const { inspectPouHeader, projectVariable, projectDatatype } = require('./native_inspection.cjs')
+const catalog = require('./native_catalog.cjs')
 
 function loadUpstream(root) {
   const upstream = createRequire(path.join(root, 'package.json'))
@@ -49,19 +50,6 @@ function main() {
     return { folder: extensions.getFolderFromPouType(kind), extension: extensions.getExtensionFromLanguage(language) }
   }
 
-  function libraryCatalog(archive) {
-    const library = upstream('./src/frontend/utils/stlib-to-system-library').stlibToSystemLibrary(archive)
-    const resolvePins = load('function-block-pins').resolveFunctionBlockPins
-    return library.pous.map(pou => ({
-      name: pou.name,
-      kind: pou.type,
-      library: library.name,
-      pins: (pou.type === 'function-block'
-        ? resolvePins(pou.name, [], [archive.manifest])
-        : pou.variables).map(pin => ({ name: pin.name, class: pin.class, type: pin.type.value })),
-    }))
-  }
-
   switch (request.operation) {
     case 'project_model':
       return require('./native_project.cjs').inspectProject(upstream, request)
@@ -73,7 +61,6 @@ function main() {
       return require('./native_graph.cjs').buildGraph(upstream, process.argv[2], request, variables)
     }
     case 'builtin_catalog': {
-      const parseArchive = upstream('./src/backend/shared/library/parse-stlib-archive').parseStlibArchive
       const { BASE_TYPE_NAMES } = upstream('./src/frontend/utils/iec-types-registry')
       const { builtinFunctions } = upstream('./src/frontend/utils/keywords')
       const directory = path.join(process.argv[2], 'node_modules', 'strucpp', 'libs')
@@ -81,9 +68,9 @@ function main() {
       const function_blocks = Object.create(null)
       for (const file of fs.readdirSync(directory).sort()) {
         if (!file.endsWith('.stlib')) continue
-        const archive = parseArchive(fs.readFileSync(path.join(directory, file), 'utf8'))
+        const archive = catalog.parseArchive(upstream, fs.readFileSync(path.join(directory, file), 'utf8'))
         if (!archive.manifest.isBuiltin) continue
-        for (const pou of libraryCatalog(archive)) {
+        for (const pou of catalog.libraryCatalog(upstream, archive)) {
           const index = pou.kind === 'function-block' ? function_blocks : functions
           if (!Object.hasOwn(index, pou.name)) index[pou.name] = []
           index[pou.name].push({ library: pou.library, pins: pou.pins })
@@ -95,9 +82,18 @@ function main() {
       return { elementary_types: BASE_TYPE_NAMES, functions, function_blocks }
     }
     case 'library_catalog': {
-      const archive = upstream('./src/backend/shared/library/parse-stlib-archive').parseStlibArchive(request.source)
-      return { name: archive.manifest.name, version: archive.manifest.version, pous: libraryCatalog(archive) }
+      const archive = catalog.parseArchive(upstream, request.source)
+      return { name: archive.manifest.name, version: archive.manifest.version,
+        pous: catalog.libraryCatalog(upstream, archive) }
     }
+    case 'library_manifest':
+      return catalog.archiveMetadata(catalog.parseArchive(upstream, request.source))
+    case 'library_references':
+      return catalog.libraryReferences(upstream, JSON.parse(request.source))
+    case 'namespace_collision':
+      return catalog.namespaceCollision(upstream, JSON.parse(request.source), request.name)
+    case 'language_vocabulary':
+      return catalog.languageVocabulary(upstream)
     case 'pou_identity':
       return identity(request.source, request.kind, request.language)
     case 'inspect_pou_header':

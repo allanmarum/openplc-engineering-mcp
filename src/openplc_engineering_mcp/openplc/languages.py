@@ -1,8 +1,10 @@
 """Language and engineering capability discovery for the pinned OpenPLC Editor."""
 
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 
 from mcp.server.mcpserver.exceptions import ToolError
+
+from openplc_engineering_mcp.openplc.native_bridge import invoke_native
 
 # Pinned OpenPLC Editor v4.4.0 / commit cc4b3bf874628deae0cdf71bc1ac20ec18ee342a.
 _UPSTREAM_COMMIT = "cc4b3bf874628deae0cdf71bc1ac20ec18ee342a"
@@ -81,8 +83,54 @@ class SupportedLanguagesResult(TypedDict):
     notes: list[str]
 
 
-_IEC_KINDS = ["program", "function", "function-block"]
-_NATIVE_FB_KINDS = ["function-block"]
+class NativeLanguage(TypedDict):
+    extensions: list[str]
+    kinds: list[str]
+
+
+def _native_vocabulary() -> dict[str, Any]:
+    result = invoke_native("language_vocabulary", "")
+    if not isinstance(result, dict):
+        raise ToolError("Invalid native language vocabulary")
+    languages = result.get("languages")
+    if not isinstance(languages, dict) or set(languages) != {"st", "il", "ld", "fbd", "python", "cpp", "sfc"}:
+        raise ToolError("Unexpected native language identifiers")
+    for key, entry in languages.items():
+        if not isinstance(entry, dict) or not all(
+            isinstance(entry.get(field), list) and all(isinstance(value, str) for value in entry[field])
+            for field in ("extensions", "kinds")
+        ):
+            raise ToolError(f"Invalid native language vocabulary: {key}")
+        if (key == "sfc") != (not entry["extensions"]) or not entry["kinds"]:
+            raise ToolError(f"Unexpected native language persistence: {key}")
+    graphical = result.get("graphical")
+    if not isinstance(graphical, dict) or not all(
+        isinstance(graphical.get(key), list) and all(isinstance(item, str) for item in graphical[key])
+        for key in ("ld", "fbd")
+    ):
+        raise ToolError("Invalid native graphical node vocabulary")
+    return result
+
+
+def _qualified_graphical_vocabulary(native: dict[str, Any]) -> dict[str, GraphicalVocabulary]:
+    # The descriptive metadata and mutation qualification are MCP policy;
+    # node kinds and placement variants must agree with the native sources.
+    vocabulary = {"ld": _ld_vocabulary(), "fbd": _fbd_vocabulary()}
+    for language, value in vocabulary.items():
+        known = {node["kind"]: node for node in value["nodes"]}
+        if set(known) != set(native["graphical"][language]):
+            raise ToolError(f"Native {language} node vocabulary differs from the qualified MCP projection")
+    placement = native.get("ldPlacement")
+    if not isinstance(placement, list):
+        raise ToolError("Invalid native LD placement vocabulary")
+    ld = {node["kind"]: node for node in vocabulary["ld"]["nodes"]}
+    for item in placement:
+        if not isinstance(item, dict) or item.get("kind") not in ld:
+            raise ToolError("Unexpected native LD placement kind")
+        if item["kind"] in {"contact", "coil"} and item.get("variant") not in ld[item["kind"]]["variants"]:
+            raise ToolError("Unexpected native LD placement variant")
+    return vocabulary
+
 
 _TEXTUAL_EVIDENCE = [
     "src/frontend/utils/PLC/pou-file-extensions.ts",
@@ -388,13 +436,14 @@ def get_supported_languages() -> SupportedLanguagesResult:
     Runtime behavioral qualification is reported as NOT_YET_QUALIFIED for this
     offline feature.
     """
+    native = _native_vocabulary()
+    definitions: dict[str, NativeLanguage] = native["languages"]
     languages: list[LanguageCapability] = [
         _language(
             language_id="st",
             display_name="Structured Text",
             body_kind="textual",
-            extensions=[".st"],
-            kinds=list(_IEC_KINDS),
+            **definitions["st"],
             recognition="supported",
             loading="supported",
             saving="supported",
@@ -413,8 +462,7 @@ def get_supported_languages() -> SupportedLanguagesResult:
             language_id="il",
             display_name="Instruction List",
             body_kind="textual",
-            extensions=[".il"],
-            kinds=list(_IEC_KINDS),
+            **definitions["il"],
             recognition="supported",
             loading="supported",
             saving="supported",
@@ -426,15 +474,14 @@ def get_supported_languages() -> SupportedLanguagesResult:
             compilation_notes=(
                 "IL bodies are emitted into the ST stream before STruC++ compilation."
             ),
-            unsupported_reasons=["D3 draft: creation and field edits only; lifecycle incomplete."],
+            unsupported_reasons=["D4 draft: creation and field edits only; lifecycle incomplete."],
             evidence=_TEXTUAL_EVIDENCE,
         ),
         _language(
             language_id="ld",
             display_name="Ladder Diagram",
             body_kind="graphical",
-            extensions=[".ld"],
-            kinds=list(_IEC_KINDS),
+            **definitions["ld"],
             recognition="supported",
             loading="supported",
             saving="supported",
@@ -451,8 +498,7 @@ def get_supported_languages() -> SupportedLanguagesResult:
             language_id="fbd",
             display_name="Function Block Diagram",
             body_kind="graphical",
-            extensions=[".fbd"],
-            kinds=list(_IEC_KINDS),
+            **definitions["fbd"],
             recognition="supported",
             loading="supported",
             saving="supported",
@@ -469,8 +515,7 @@ def get_supported_languages() -> SupportedLanguagesResult:
             language_id="python",
             display_name="Python",
             body_kind="hybrid",
-            extensions=[".py"],
-            kinds=list(_NATIVE_FB_KINDS),
+            **definitions["python"],
             recognition="supported",
             loading="supported",
             saving="supported",
@@ -486,7 +531,7 @@ def get_supported_languages() -> SupportedLanguagesResult:
             unsupported_reasons=[
                 "Not a CLI create language.",
                 "Function-block POU kind only in native UI/constants.",
-                "D3 draft: POU creation and selected field edits only; full lifecycle is incomplete.",
+                "D4 draft: POU creation and selected field edits only; full lifecycle is incomplete.",
                 "Dynamic Python references are not semantically resolved by the MCP.",
             ],
             evidence=_HYBRID_EVIDENCE
@@ -499,8 +544,7 @@ def get_supported_languages() -> SupportedLanguagesResult:
             language_id="cpp",
             display_name="C/C++",
             body_kind="hybrid",
-            extensions=[".cpp"],
-            kinds=list(_NATIVE_FB_KINDS),
+            **definitions["cpp"],
             recognition="supported",
             loading="supported",
             saving="supported",
@@ -516,7 +560,7 @@ def get_supported_languages() -> SupportedLanguagesResult:
             unsupported_reasons=[
                 "Not a CLI create language.",
                 "Function-block POU kind only in native UI/constants.",
-                "D3 draft: POU creation and selected field edits only; full lifecycle is incomplete.",
+                "D4 draft: POU creation and selected field edits only; full lifecycle is incomplete.",
                 "Dynamic C++ references are not semantically resolved by the MCP.",
             ],
             evidence=_HYBRID_EVIDENCE
@@ -529,8 +573,7 @@ def get_supported_languages() -> SupportedLanguagesResult:
             language_id="sfc",
             display_name="Sequential Function Chart",
             body_kind="graphical",
-            extensions=[],
-            kinds=list(_IEC_KINDS),
+            **definitions["sfc"],
             recognition="stub",
             loading="unsupported",
             saving="unsupported",
@@ -563,15 +606,13 @@ def get_supported_languages() -> SupportedLanguagesResult:
         },
         "validation_target": _VALIDATION_TARGET,
         "languages": languages,
-        "graphical_vocabulary": {
-            "ld": _ld_vocabulary(),
-            "fbd": _fbd_vocabulary(),
-        },
+        "graphical_vocabulary": _qualified_graphical_vocabulary(native),
         "notes": [
             "Compilation lowers ST/IL/LD/FBD/Python/C++ toward ST → STruC++; source-language "
             "capability does not imply an independent compiler frontend.",
             "Runtime behavioral qualification is NOT_YET_QUALIFIED for this offline feature.",
-            "D3 draft: guarded creation and field edits; graphical mutation and lifecycle incomplete.",
+            "D4 draft: guarded creation and field edits, limited graph-spec authoring; lifecycle incomplete.",
+            "Native language constants, file mappings, node schemas and placement catalog are checked at inspection.",
             "SFC is recognized as an upstream identifier but is not a supported current-format "
             "POU body for load, save, MCP inspection, or real compilation.",
         ],
