@@ -797,12 +797,13 @@ def _qualify_local_site(
         site["resolution"] = "unsupported"
         return
     site["resolution"] = "ambiguous" if resolution == "ambiguous" else "unresolved"
-    if resolution == "resolved":
-        for binding in bindings:
-            if (binding.line, binding.column) != (site["line"], site["column"]) or not (
-                _casefold_equal(binding.name, variable_name)
-            ):
-                continue
+    matching = [
+        binding for binding in bindings
+        if (binding.line, binding.column) == (site["line"], site["column"])
+        and _casefold_equal(binding.name, variable_name)
+    ]
+    if resolution == "resolved" and len(matching) == 1:
+        for binding in matching:
             if binding.kind == "fb_instance" and (
                 binding.target is None or _candidates_for(index, binding.target) != ["pou"]
             ):
@@ -924,9 +925,12 @@ def find_references(
 
         language = content_pou["language"]
         content = content_pou["content"]
+        instance_sites: list[ReferenceSite] = []
         if (_include_instance_calls and local_target is None and target_resolution == "resolved"
                 and symbol_kind in (None, "pou")):
-            references.extend(_native_fb_sites(call_evidence, pou, content, target_canonical, index))
+            instance_sites = _native_fb_sites(call_evidence, pou, content, target_canonical, index)
+            references.extend(instance_sites)
+        instance_positions = {(site["line"], site["column"]) for site in instance_sites}
 
         if language in ("ld", "fbd"):
             try:
@@ -961,17 +965,26 @@ def find_references(
 
         scan_name = local_target[1] if local_target is not None else target_case
         scan_canonical = local_target[1] if local_target is not None else target_canonical
-        scoped_bindings = _native_scoped_sites(call_evidence, pou["path"], content) if local_target else []
+        scoped_bindings: dict[tuple[int, int], list[NativeScopedSite]] = {}
+        if local_target is not None:
+            for binding in _native_scoped_sites(call_evidence, pou["path"], content):
+                if _casefold_equal(binding.name, local_target[1]):
+                    scoped_bindings.setdefault((binding.line, binding.column), []).append(binding)
         for start, end, matched_text in _scan_target_occurrences(body_text, scan_name, scan_canonical):
+            line, column = _offset_to_line_col(body_text, start)
+            if (line, column) in instance_positions:
+                continue
             if local_target is not None:
                 classification = _classify_use(blank_trivia(body_text), start, end, language=language)
-                line, column = _offset_to_line_col(body_text, start)
                 local_site: ReferenceSite = {
                     "pou_name": pou["name"], "pou_language": language, "kind": classification.kind,
                     "line": line, "column": column, "node_id": None, "rung_id": None,
                     "scope": "body", "resolution": "unresolved", "notes": list(classification.notes),
                 }
-                _qualify_local_site(local_site, scoped_bindings, local_target[1], target_resolution, index)
+                _qualify_local_site(
+                    local_site, scoped_bindings.get((line, column), []),
+                    local_target[1], target_resolution, index,
+                )
                 references.append(local_site)
                 continue
             site = _refine_textual_site(

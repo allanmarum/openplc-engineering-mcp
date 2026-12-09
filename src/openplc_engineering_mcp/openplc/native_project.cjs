@@ -104,7 +104,7 @@ function inspectCallBindings(upstream, request) {
         ownDeclarations.has(symbol.declaration) &&
         !symbol.isExternal && !symbol.isGlobal ? symbol : undefined
     }
-    const bare = node => node.kind === 'VariableExpression' &&
+    const bare = node => node && node.kind === 'VariableExpression' &&
       !node.instancePath && !node.typedLiteral && !node.isDereference &&
       !node.subscripts.length && !node.fieldAccess.length && !node.accessChain?.length
     const add = (kind, name, node, target) => {
@@ -158,7 +158,9 @@ function inspectCallBindings(upstream, request) {
         if (bare(node) && node.resolvedType) {
           const symbol = local(node.name)
           if (symbol && !symbol.declaration.type.isReference &&
-              symbol.declaration.type.referenceKind === 'none') {
+              symbol.declaration.type.referenceKind === 'none' &&
+              !symbol.declaration.type.arrayDimensions && !symbol.declaration.type.elementTypeName &&
+              symbol.type?.typeKind !== 'array') {
             add(roles.get(node) || 'local_reference', symbol.name, node)
           }
           return

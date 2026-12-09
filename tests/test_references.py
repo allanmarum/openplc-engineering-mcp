@@ -1016,3 +1016,16 @@ def test_scoped_local_gvl_collision_requires_kind(tmp_path: Path) -> None:
     assert [(site["pou_name"], site["kind"], site["resolution"]) for site in local["references"]] == [
         ("Plant", "write", "unresolved"),
     ]
+
+
+
+def test_scoped_local_duplicate_pou_is_ambiguous(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    (project / "pous/function-blocks/MAIN.st").write_text(
+        "FUNCTION_BLOCK MAIN\nVAR\n    counter : INT;\nEND_VAR\n"
+        "counter := 1;\nEND_FUNCTION_BLOCK\n"
+    )
+    result = find_references(str(project), "MAIN.counter", symbol_kind="local_variable")
+    assert result["target"]["resolution"] == "ambiguous"
+    assert all(site["resolution"] != "resolved" for site in result["references"])
+    assert result["completeness"] == "partial"

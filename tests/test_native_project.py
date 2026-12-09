@@ -454,20 +454,20 @@ def test_native_fb_binding_is_scoped_to_owning_declaration(project: Path) -> Non
     blocks.mkdir()
     (blocks / "Worker.st").write_text("FUNCTION_BLOCK Worker\nEND_FUNCTION_BLOCK\n")
     (blocks / "Controller.st").write_text(
-        "FUNCTION_BLOCK Controller\nVAR\n    instance : Worker;\nEND_VAR\n"
-        "instance();\nEND_FUNCTION_BLOCK\n"
+        "FUNCTION_BLOCK Controller\nVAR\n    driveUnit : Worker;\nEND_VAR\n"
+        "driveUnit();\nEND_FUNCTION_BLOCK\n"
     )
     (project / "pous/programs/main.st").write_text(
-        "PROGRAM main\nVAR\n    instance : INT;\nEND_VAR\n"
-        "instance := instance + 1;\nEND_PROGRAM\n"
+        "PROGRAM main\nVAR\n    driveUnit : INT;\nEND_VAR\n"
+        "driveUnit := driveUnit + 1;\nEND_PROGRAM\n"
     )
     result = find_references(str(project), "Worker")
     assert [(s["pou_name"], s["kind"], s["resolution"]) for s in result["references"]] == [
         ("Controller", "call", "resolved"),
     ], result
     assert [(s["kind"], s["resolution"]) for s in
-            find_references(str(project), "Controller.instance")["references"]] == [("call", "resolved")]
+            find_references(str(project), "Controller.driveUnit")["references"]] == [("call", "resolved")]
     assert [(s["kind"], s["resolution"]) for s in
-            find_references(str(project), "main.instance")["references"]] == [
+            find_references(str(project), "main.driveUnit")["references"]] == [
         ("write", "resolved"), ("read", "resolved"),
     ]

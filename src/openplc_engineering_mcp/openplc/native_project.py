@@ -397,7 +397,9 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
             scoped.add(NativeScopedSite(
                 path, position[1], position[2], name, cast(ScopedKind, kind), target_name,
             ))
-        ordered = tuple(sorted(scoped, key=lambda x: (x.path, x.line, x.column, x.kind, x.name, x.target or "")))
+        ordered = tuple(sorted(
+            scoped, key=lambda x: (x.path, x.line, x.column, x.kind, x.name, x.target or ""),
+        ))
         return NativeCallEvidence(snapshot, frozenset(sites), "analyzed: " + result["reason"], ordered)
     except (ToolError, UnicodeError):
         return NativeCallEvidence(
