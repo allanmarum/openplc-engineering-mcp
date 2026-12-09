@@ -4,8 +4,13 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
+from openplc_engineering_mcp.openplc import pous
 from openplc_engineering_mcp.openplc.graphical import parse_pou_envelope
+from openplc_engineering_mcp.openplc.overview import get_project_overview
 from openplc_engineering_mcp.openplc.pous import list_pous, read_pou
+from openplc_engineering_mcp.openplc.variables import list_variables
 
 
 def _write_project(root: Path) -> Path:
@@ -331,3 +336,27 @@ def test_invalid_graph_shape_is_not_reported_as_empty_native_diagram(tmp_path: P
     result = read_pou(str(project), "MAIN")
     assert result["analysis_completeness"] == "unsupported"
     assert result["graph"] is None
+
+
+def test_targeted_inspection_does_not_read_unrelated_pou(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = _write_project(tmp_path)
+    source = "PROGRAM MAIN\nVAR\n    counter : INT;\nEND_VAR\ncounter := ;\nEND_PROGRAM\n"
+    (project / "pous/programs/MAIN.st").write_text(source, encoding="utf-8")
+    (project / "pous/programs/Other.st").write_text("unrepairable body", encoding="utf-8")
+    original = pous._read_source
+    reads: list[str] = []
+
+    def tracked(root: Path, name: str, relative: str) -> tuple[bytes, str]:
+        reads.append(name)
+        return original(root, name, relative)
+
+    monkeypatch.setattr(pous, "_read_source", tracked)
+    assert get_project_overview(str(project))["pous"]["programs"] == ["MAIN", "Other"]
+    assert reads == []
+    assert read_pou(str(project), "MAIN")["content"] == source
+    assert reads == ["MAIN"]
+    assert list_variables(str(project), "MAIN")[0]["name"] == "counter"
+    assert reads == ["MAIN", "MAIN"]
+    assert list_pous(str(project))[1]["analysis_completeness"] == "unsupported"

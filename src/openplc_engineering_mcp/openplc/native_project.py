@@ -14,6 +14,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from openplc_engineering_mcp.openplc.native_bridge import invoke_native
 from openplc_engineering_mcp.openplc.pou_source import split_source
 from openplc_engineering_mcp.openplc.project import (
+    POU_DIRECTORIES,
+    POU_LANGUAGES,
     ProjectType,
     is_contained,
     list_source_files,
@@ -23,8 +25,8 @@ from openplc_engineering_mcp.openplc.project import (
     resolve_project_root,
 )
 
-_FOLDERS = {"programs": "program", "function-blocks": "function-block", "functions": "function"}
-_LANGUAGES = {".st": "st", ".il": "il", ".ld": "ld", ".fbd": "fbd", ".py": "python", ".cpp": "cpp"}
+_FOLDERS = {Path(directory).name: kind for kind, directory in POU_DIRECTORIES}
+_LANGUAGES = POU_LANGUAGES
 _LIMIT = 3 * 1024 * 1024
 
 
@@ -155,6 +157,8 @@ def _native_payload(snapshot: NativeProjectSnapshot, *, include_model: bool) -> 
             expected.append({
                 "name": path.stem, "kind": pou_kind, "language": language,
                 "body": body, "returnType": source.return_type,
+                "header": source.header, "documentation": source.documentation,
+                "declarations": source.declarations,
             })
         return json.dumps({
             "raw": raw, "expected": expected, "name": snapshot.name, "type": snapshot.project_type,
@@ -214,6 +218,11 @@ def _validate_result(
         arrays = ("pous", "dataTypes", "globalVariableLists", "libraries", "servers", "remoteDevices")
         if any(not isinstance(model.get(key), list) for key in arrays):
             raise ToolError("Invalid native engineering model collections")
+        inspection = model.get("inspection")
+        if not isinstance(inspection, dict) or any(
+            not isinstance(inspection.get(key), list) for key in ("pouInterfaces", "datatypes")
+        ):
+            raise ToolError("Invalid native inspection projections")
         resource = model.get("resource")
         if not isinstance(resource, dict) or any(
             not isinstance(resource.get(key), list) for key in ("tasks", "instances", "globalVariables")

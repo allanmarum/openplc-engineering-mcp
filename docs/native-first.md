@@ -183,13 +183,38 @@ it is distinct from the existing public metadata-only revision token.
 `inspect_native_project(..., include_model=True)` additionally exposes the
 native POU, datatype, resource, GVL, library, server, remote-device and device
 configuration data to future Python domain projections. The detailed model is
-not exposed by existing public tools. Incomplete native responses are rejected;
+not exposed by existing public tools. It includes shared domain projections
+for POU interfaces and datatypes, using the same native mapping functions as
+the scoped declaration and datatype readers. The native whole-project parser
+must agree with the independently isolated POU header, body and interface.
+Incomplete native responses are rejected;
 parser warnings suppress the detailed projection. Existing shallow inspection
 and opt-in public native evidence semantics remain unchanged.
 
 The snapshot is limited to 3 MiB of recognized files, including project.json,
 and the bridge's 8 MiB request bound. This is not an atomic multi-process
 filesystem snapshot.
+
+### Scoped project inspection (D4 migration increment)
+
+Physical POU inventory is shared by structure, shallow overview, source
+selection and strict native snapshot inspection. Overview does not read POU
+bodies. Targeted POU and declaration reads select one physical source and
+read its bytes once; unrelated unreadable/malformed POUs do not affect them.
+Structured POU inspection uses the native header/documentation helpers on
+the losslessly isolated segments. Exact source, revision tokens and body
+boundaries remain local, because the pinned whole-POU parser can truncate
+bodies containing quoted or commented terminal keywords. Native header
+failure is reported as unsupported structured inspection, not replaced by a
+second semantic parser. Repair visibility and compilation remain independent.
+
+Default shallow navigation is intentionally distinct from strict
+`native_model=true` validation. Replacing it with whole-project parsing
+would reject sparse, malformed or repairable projects and change existing
+tool contracts. Scoped declaration and datatype readers already invoke
+native parsers, and share their projections with the strict model.
+Resource-level configuration and global-variable migration is the next
+increment; no schema or runtime changes are introduced here.
 Native search and analysis evidence are capped at 250 returned entries per
 collection. Full mixed-language semantic resolution and online operations
 are not claimed.

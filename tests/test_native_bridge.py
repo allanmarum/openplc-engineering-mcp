@@ -45,6 +45,16 @@ def test_native_bridge_rejects_unexpected_parameters() -> None:
         invoke_native("parse_variables", "VAR a : INT; END_VAR", protocol="2")
 
 
+def test_native_pou_header_projection() -> None:
+    result = invoke_native(
+        "inspect_pou_header", "\ufeffFUNCTION Add : INT\r\n",
+        kind="function", documentation="(* Add one *)",
+    )
+    assert result == {"name": "Add", "return_type": "INT", "documentation": "Add one"}
+    with pytest.raises(ToolError, match="Invalid native POU header"):
+        invoke_native("inspect_pou_header", "FUNCTION Add : INT junk", kind="function", documentation="")
+
+
 def test_native_variable_multi_declaration() -> None:
     result = invoke_native("parse_variables", "VAR\n    a, b : INT;\nEND_VAR")
     assert [v["name"] for v in result] == ["a", "b"]

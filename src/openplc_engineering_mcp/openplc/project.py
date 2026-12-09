@@ -29,7 +29,16 @@ class ProjectValidation(TypedDict):
 
 
 _PROJECT_TYPES = {"plc-project", "plc-library"}
-_POU_SOURCE_SUFFIXES = {".st", ".il", ".ld", ".fbd", ".py", ".cpp"}
+# Physical inventory policy (not a source parser). Keep all readers aligned.
+POU_DIRECTORIES: tuple[tuple[Literal["function", "function-block", "program"], str], ...] = (
+    ("function", "pous/functions"),
+    ("function-block", "pous/function-blocks"),
+    ("program", "pous/programs"),
+)
+POU_LANGUAGES = {
+    ".st": "st", ".il": "il", ".ld": "ld", ".fbd": "fbd", ".py": "python", ".cpp": "cpp",
+}
+_POU_SOURCE_SUFFIXES = set(POU_LANGUAGES)
 _SOURCE_SUFFIXES = _POU_SOURCE_SUFFIXES | {".json"}
 
 
@@ -250,9 +259,7 @@ _FIXED_PROJECT_FILES = (
     "project.json", "library.json", "devices/configuration.json", "devices/pin-mapping.json",
 )
 _PROJECT_FILE_GROUPS = (
-    ("pous/functions", _POU_SOURCE_SUFFIXES),
-    ("pous/function-blocks", _POU_SOURCE_SUFFIXES),
-    ("pous/programs", _POU_SOURCE_SUFFIXES),
+    *((directory, _POU_SOURCE_SUFFIXES) for _, directory in POU_DIRECTORIES),
     ("devices/servers", _SOURCE_SUFFIXES),
     ("devices/remote", _SOURCE_SUFFIXES),
     ("datatypes", {".dt"}),

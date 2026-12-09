@@ -6,7 +6,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.native_bridge import invoke_native
 from openplc_engineering_mcp.openplc.pou_source import split_source
-from openplc_engineering_mcp.openplc.pous import read_pou
+from openplc_engineering_mcp.openplc.pous import read_pou_source
 from openplc_engineering_mcp.openplc.project import get_configuration_resource, load_project_document
 
 VariableClass = Literal["input", "output", "inOut", "external", "local", "temp", "global"]
@@ -63,9 +63,9 @@ def _global_variable(value: object, index: int) -> VariableInfo:
 
 def list_variables(project_path: str, pou_name: str) -> list[VariableInfo]:
     """List variables using the upstream parser, without parsing or executing the body."""
-    pou = read_pou(project_path, pou_name)
+    pou, _, content = read_pou_source(project_path, pou_name)
     try:
-        source = split_source(pou["content"], pou["type"], pou["name"], pou["language"])
+        source = split_source(content, pou["type"], pou["name"], pou["language"])
         if not source.declarations.strip():
             return []
         result = invoke_native("parse_variables", source.declarations)

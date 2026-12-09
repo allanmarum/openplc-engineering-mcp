@@ -18,7 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 Operation = Literal[
     "parse_variables", "parse_datatype", "roundtrip_datatype", "roundtrip_pou",
-    "pou_identity", "validate_declarations", "serialize_pou", "parse_graphical_body",
+    "pou_identity", "inspect_pou_header", "validate_declarations", "serialize_pou", "parse_graphical_body",
     "builtin_catalog", "library_catalog", "build_graph", "project_model",
 ]
 _PIN = "cc4b3bf874628deae0cdf71bc1ac20ec18ee342a"
@@ -82,6 +82,7 @@ def invoke_native(operation: Operation, source: str, **fields: str) -> Any:
         "roundtrip_datatype": {"name"},
         "roundtrip_pou": {"language", "kind"},
         "pou_identity": {"language", "kind"},
+        "inspect_pou_header": {"kind", "documentation"},
         "validate_declarations": set(),
         "serialize_pou": {"name", "kind", "language", "return_type", "documentation", "body"},
         "parse_graphical_body": {"language"},

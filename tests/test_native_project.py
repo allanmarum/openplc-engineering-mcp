@@ -7,10 +7,12 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc import native_project
+from openplc_engineering_mcp.openplc.datatypes import list_datatypes
 from openplc_engineering_mcp.openplc.native_project import capture_native_project, inspect_native_project
 from openplc_engineering_mcp.openplc.overview import get_project_overview
 from openplc_engineering_mcp.openplc.project import validate_project
 from openplc_engineering_mcp.openplc.references import find_references
+from openplc_engineering_mcp.openplc.variables import list_variables
 
 
 @pytest.fixture
@@ -59,6 +61,11 @@ def test_native_project_model_projection_and_revision(project: Path) -> None:
     assert model["pous"][0]["name"] == "main"
     assert model["pous"][0]["interface"]["variables"][0]["name"] == "state"
     assert model["dataTypes"][0]["name"] == "MotorState"
+    assert model["inspection"]["datatypes"] == list_datatypes(str(project))
+    assert model["inspection"]["pouInterfaces"] == [{
+        "name": "main", "kind": "program", "language": "st",
+        "variables": list_variables(str(project), "main"),
+    }]
     assert model["resource"]["tasks"] == []
     assert model["resource"]["instances"] == []
     assert model["resource"]["globalVariables"] == []

@@ -2,6 +2,7 @@
 'use strict'
 
 const { isDeepStrictEqual } = require('node:util')
+const { inspectPouHeader, projectVariable, projectDatatype } = require('./native_inspection.cjs')
 
 // The native semantic analyzer does not execute or generate program code.
 // Restrict the input to a self-contained ST source set; translating other
@@ -80,6 +81,22 @@ function inspectProject(upstream, request) {
     if (e.returnType !== (p.interface?.returnType || null)) {
       warnings.push('Native return type mismatch: ' + e.name)
     }
+    const header = inspectPouHeader(upstream, e.header, e.documentation, e.kind)
+    if (header.name !== p.name || header.documentation !== (p.documentation || null)) {
+      warnings.push('Native POU header/documentation differs from persisted source: ' + e.name)
+    }
+    // Parse the independently isolated interface with the same upstream
+    // declaration parser/context used by the Editor's whole-POU parser.
+    const parseVariables = upstream('./src/frontend/utils/generate-iec-string-to-variables')
+      .parseIecStringToVariables
+    try {
+      const expectedVariables = e.declarations.trim() ? parseVariables(e.declarations) : []
+      if (!isDeepStrictEqual(expectedVariables.map(projectVariable), p.interface.variables.map(projectVariable))) {
+        warnings.push('Native POU interface differs from persisted declarations: ' + e.name)
+      }
+    } catch (error) {
+      warnings.push('Native POU declarations could not be independently verified: ' + e.name)
+    }
   }
   if (warnings.length) return { warnings }
   const store = upstream('./src/frontend/store').createOpenPLCStore()
@@ -118,6 +135,14 @@ function inspectProject(upstream, request) {
       remoteDevices: data.remoteDevices || [],
       deviceConfiguration: parsed.deviceConfiguration,
       devicePinMapping: parsed.devicePinMapping,
+      // Reuse the same projection functions as the scoped declaration/type readers.
+      inspection: {
+        pouInterfaces: data.pous.map(p => ({
+          name: p.name, kind: p.pouType, language: p.body.language,
+          variables: p.interface.variables.map(projectVariable),
+        })),
+        datatypes: data.dataTypes.map(projectDatatype),
+      },
     }
   }
   if (!request.query) return projection

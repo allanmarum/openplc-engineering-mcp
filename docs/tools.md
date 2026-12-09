@@ -61,7 +61,7 @@ All fields are present. POUs are grouped names from `list_pous`, including its g
 
 `files` is exactly the sorted, deduplicated recognized artifact inventory from `get_project_structure`, without its resolved root path. The distinction is intentional: `get_project_overview` answers what engineering elements exist for subsequent navigation, whereas `get_project_structure` inventories their recognized physical representation. Neither is a complete project/schema representation or a generic filesystem browser.
 
-The operation composes existing domain readers and propagates their `ToolError` failures; malformed inspected data fails the call rather than yielding a partial overview. It returns no POU source, variable declarations, data-type definitions, complete mappings, diagnostics, or arbitrary file content. Readers may parse detailed data internally to produce these summaries. Reads are sequential, not an atomic project snapshot.
+The operation composes existing domain readers and propagates their `ToolError` failures; malformed inspected data fails the call rather than yielding a partial overview. It returns no POU source, variable declarations, data-type definitions, complete mappings, diagnostics, or arbitrary file content. The shallow overview discovers POU identities without parsing POU bodies; the other readers may parse detailed data internally. Reads are sequential, not an atomic project snapshot.
 
 The agent can use POU names with `read_pou` and `list_variables`, then request `list_datatypes`, `list_global_variables`, `get_execution_configuration`, or `get_io_configuration` for relevant details. Subsequent `update_pou` and `compile_project` calls remain explicit agent decisions. The overview performs no writes or compilation and keeps no active project or cache.
 
@@ -102,7 +102,7 @@ Returns the current-format Programs, Function Blocks, and Functions discovered f
 - `analysis_completeness` — `complete`, `partial`, or `unsupported`;
 - `analysis_limitations` — structured-inspection limitations for this POU.
 
-Historical JSON-only POUs are not supported. See [`openplc-projects.md`](openplc-projects.md) for language mapping and discovery behavior.
+Historical JSON-only POUs are not supported. Physical identities remain visible even if structured inspection fails. Header and documentation projection uses the pinned native parser on losslessly isolated source segments. See [`openplc-projects.md`](openplc-projects.md) for language mapping and discovery behavior.
 
 ## `get_supported_languages`
 
@@ -278,7 +278,7 @@ Returns one current-format POU source with:
 - `analysis_completeness` — `complete`, `partial`, or `unsupported`;
 - `analysis_limitations` — explicit limits of structured inspection for this POU.
 
-The caller identifies the POU by name rather than by filesystem path. An empty `pou_name`, an unknown POU name, or an unreadable source file is exposed as an MCP tool error. Inspection performs no modification of POU content.
+The caller identifies the POU by name rather than by filesystem path. Only the selected POU source is read; unrelated POU bodies are not parsed. An empty `pou_name`, an unknown POU name, or an unreadable source file is exposed as an MCP tool error. Inspection performs no modification of POU content.
 
 The `content` and `content_hash` are derived from the same exact persisted bytes with no newline normalization, so the pair always describes one consistent version. The hash is the optimistic-concurrency token required by [`update_pou`](#update_pou). Unknown upstream fields inside graphical JSON remain preserved in `content` and are never rewritten during inspection.
 
@@ -356,7 +356,7 @@ Supported variable classes are:
 
 The `type` field preserves the declared type as a domain-readable string such as `BOOL`, `TON`, or `ARRAY[0..9] OF INT`. Initial values remain declaration-level strings and are not evaluated. A declared `AT` binding is returned as `location`; absent location, initial value, or documentation is returned as `null`.
 
-A valid POU with no variable declarations returns an empty list. Empty or unknown POU names and malformed declarations that prevent reliable extraction are MCP tool errors. Historical JSON POU variable representations are not supported.
+Only the selected POU source and its declaration section are read and parsed; body compilation errors do not prevent declaration inspection. A valid POU with no variable declarations returns an empty list. Empty or unknown POU names and malformed declarations that prevent reliable extraction are MCP tool errors. Historical JSON POU variable representations are not supported.
 
 ## `list_global_variables`
 

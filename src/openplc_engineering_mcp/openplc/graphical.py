@@ -271,8 +271,15 @@ def parse_pou_envelope(content: str, pou_type: str, pou_name: str, language: str
         }
 
     envelope = split_source(content, pou_type, pou_name, language)
-    doc = envelope.documentation.lstrip("\ufeff").strip()
-    documentation = doc[2:-2].strip() or None if doc else None
+    identity = invoke_native(
+        "inspect_pou_header", envelope.header, kind=pou_type, documentation=envelope.documentation,
+    )
+    if (not isinstance(identity, dict) or identity.get("name") != pou_name
+            or identity.get("return_type") != envelope.return_type):
+        raise ToolError(f'Native POU header differs from persisted identity: "{pou_name}"')
+    documentation = identity.get("documentation")
+    if documentation is not None and not isinstance(documentation, str):
+        raise ToolError("Invalid native POU documentation result")
     body_text = envelope.body.strip("\r\n")
 
     limitations: list[str] = []
@@ -336,7 +343,7 @@ def parse_pou_envelope(content: str, pou_type: str, pou_name: str, language: str
 
     return {
         "documentation": documentation,
-        "return_type": envelope.return_type,
+        "return_type": identity["return_type"],
         "body_kind": body_kind,
         "body_text": body_text,
         "graph": graph,

@@ -8,6 +8,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { createRequire } = require('node:module')
+const { inspectPouHeader, projectVariable, projectDatatype } = require('./native_inspection.cjs')
 
 function loadUpstream(root) {
   const upstream = createRequire(path.join(root, 'package.json'))
@@ -97,6 +98,8 @@ function main() {
     }
     case 'pou_identity':
       return identity(request.source, request.kind, request.language)
+    case 'inspect_pou_header':
+      return inspectPouHeader(upstream, request.source, request.documentation, request.kind)
     case 'validate_declarations':
       declarations(request.source, true)
       return true
@@ -134,37 +137,13 @@ function main() {
       }
       return graph
     }
-    case 'parse_variables': {
-      return declarations(request.source).map(v => ({
-        name: v.name,
-        class: v.class,
-        type: v.type.value,
-        location: v.location || null,
-        initial_value: v.initialValue ?? null,
-        documentation: v.documentation || null,
-      }))
-    }
+    case 'parse_variables':
+      return declarations(request.source).map(projectVariable)
     case 'parse_datatype': {
       if (typeof request.name !== 'string') throw new Error('Missing data type identity')
       const result = load('data-type-declarations').parseDataTypeFromText(request.source, request.name)
       if (result.error || !result.dataType) throw new Error(result.error || 'No data type returned')
-      const dt = result.dataType
-      switch (dt.derivation) {
-        case 'enumerated':
-          return { name: dt.name, kind: dt.derivation, values: dt.values.map(v => v.description),
-            initial_value: dt.initialValue || null }
-        case 'structure':
-          return { name: dt.name, kind: dt.derivation, fields: dt.variable.map(v => ({
-            name: v.name, type: v.type.value,
-            initial_value: v.initialValue?.simpleValue?.value ?? null,
-            documentation: v.documentation || null,
-          })) }
-        case 'array':
-          return { name: dt.name, kind: dt.derivation, base_type: dt.baseType.value,
-            dimensions: dt.dimensions.map(d => d.dimension), initial_value: dt.initialValue || null }
-        default:
-          throw new Error('Unsupported native data type representation')
-      }
+      return projectDatatype(result.dataType)
     }
     case 'roundtrip_datatype': {
       const result = load('data-type-declarations').parseDataTypeFromText(request.source, request.name)
