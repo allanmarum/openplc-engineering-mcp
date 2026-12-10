@@ -6,10 +6,11 @@ const { inspectPouHeader, projectVariable, projectDatatype } = require('./native
 const { libraryReferences, projectCallableSignatures } = require('./native_catalog.cjs')
 const { inspectExecution, inspectGlobals, inspectGvls, inspectIO, projectCommunication } = require('./native_configuration.cjs')
 const { prepareContext, validateContext, bindGlobal } = require('./native_semantic_context.cjs')
+const { prepareLibraries, qualifyLibrarySymbols } = require('./native_semantic_libraries.cjs')
 
 // Use the pinned analyzer on the exact persisted ST source set. Keep the
 // existing persisted-file coordinate convention separate from MCP body sites.
-function analyzeSources(upstream, raw, context = null) {
+function analyzeSources(upstream, raw, context = null, libraries = []) {
   const sources = [...raw.dataTypeFiles, ...raw.pouFiles]
   const locations = []
   let line = 1
@@ -41,7 +42,7 @@ function analyzeSources(upstream, raw, context = null) {
   // coordinate and are intentionally excluded from navigation.
   if (context) source.push(context.generatedTypes, context.generatedConfig)
   const compiler = upstream('strucpp')
-  const result = compiler.analyze(source.join('\n'))
+  const result = compiler.analyze(source.join('\n'), libraries.length ? { libraries } : {})
   const locate = span => {
     if (!span) return null
     const location = locations.find(f => span.startLine >= f.first && span.startLine <= f.last)
@@ -60,7 +61,7 @@ function analyzeSources(upstream, raw, context = null) {
 // pipeline. The same verified byte snapshot/persisted envelopes are used by
 // the full project model. Sparse projects may have no resource configuration.
 function inspectCallBindings(upstream, request) {
-  const { raw, expected, type } = JSON.parse(request.source)
+  const { raw, expected, type, libraryArchives = [] } = JSON.parse(request.source)
   const unsupported = reason => ({ status: 'unsupported', reason, bindings: [] })
   if (type !== 'plc-project' || !expected.length ||
       expected.some(p => p.language !== 'st')) {
@@ -75,21 +76,25 @@ function inspectCallBindings(upstream, request) {
   const resource = config.resource === undefined ? {} : config.resource
   if (!object(resource)) return unsupported('Invalid resource configuration')
   const schemas = upstream('./src/backend/shared/types/PLC/open-plc')
-  if (libraryReferences(upstream, data.libraries === undefined ? [] : data.libraries).length ||
-      raw.serverFiles.length || raw.remoteDeviceFiles.length || raw.hmiFiles.length ||
+  const refs = libraryReferences(upstream, data.libraries === undefined ? [] : data.libraries)
+  if (raw.serverFiles.length || raw.remoteDeviceFiles.length || raw.hmiFiles.length ||
       [data.servers, data.remoteDevices].some(value => value !== undefined &&
         (!Array.isArray(value) || value.length))) {
     return unsupported('External engineering context is not reconstructed by this scoped analyzer')
   }
   const context = prepareContext(upstream, schemas, resource, data.globalVariableLists === undefined ? [] : data.globalVariableLists, expected)
   if (context?.unsupported) return unsupported(context.unsupported)
-  const { compiler, result, locate } = analyzeSources(upstream, raw, context)
+  const libraries = prepareLibraries(upstream, refs, libraryArchives)
+  if (libraries?.unsupported) return unsupported(libraries.unsupported)
+  const { compiler, result, locate } = analyzeSources(upstream, raw, context, libraries?.archives || [])
+  libraries?.verify()
   if (result.errors.length || !result.ast || !result.symbolTables) {
     return { status: 'analysis_errors', reason: 'STruC++ did not return an error-free analyzed source set', bindings: [] }
   }
   const globals = validateContext(context, result)
   if (globals?.unsupported) return unsupported(globals.unsupported)
   const { ast, symbolTables, stdFunctionRegistry } = result
+  const librarySymbols = qualifyLibrarySymbols(libraries, ast, symbolTables)
   const { bindCallArguments, declaredCallParams, functionParamRequired, instanceCallParams } =
     upstream('strucpp/dist/semantic/call-binding.js')
   const { stripEnEno } = upstream('strucpp/dist/ast-utils.js')
@@ -224,17 +229,25 @@ function inspectCallBindings(upstream, request) {
             type.isReference || type.referenceKind !== 'none' || type.inlineDefinition ||
             symbolTables.lookupFunction(node.functionName)) return null
         const fb = symbolTables.lookupFunctionBlock(type.name)
-        if (!fb || !ast.functionBlocks.includes(fb.declaration) ||
-            fb.declaration.extends || fb.declaration.implements?.length ||
-            fb.declaration.isAbstract || fb.libraryName) return null
-        const target = locate(fb.declaration.sourceSpan)
-        if (!target || owners.get(target.path) !== fb.declaration) return null
+        if (!fb || fb.declaration.extends || fb.declaration.implements?.length ||
+            fb.declaration.isAbstract) return null
+        const archive = librarySymbols.get(type.name.toUpperCase())
+        let kind, target
+        if (archive && archive.symbol === fb && archive.identity.kind === 'library_fb_instance') {
+          kind = 'library_fb_instance'
+          target = archive.identity
+        } else {
+          if (!ast.functionBlocks.includes(fb.declaration) || fb.libraryName) return null
+          const location = locate(fb.declaration.sourceSpan)
+          if (!location || owners.get(location.path) !== fb.declaration) return null
+          kind = 'fb_instance'
+          target = { name: byPath.get(location.path).name, path: location.path }
+        }
         const signature = instanceCallParams([declaredCallParams(fb.declaration.varBlocks)])
         const ownsEnEno = signature.params.some(p => p.name === 'EN' || p.name === 'ENO')
-        return { kind: 'fb_instance', name: instance.name, target: {
-          name: byPath.get(target.path).name, path: target.path,
-        }, params: signature.params, positionalParams: signature.positionalParams,
-        args: ownsEnEno ? node.arguments : stripEnEno(node.arguments) }
+        return { kind, name: instance.name, target,
+          params: signature.params, positionalParams: signature.positionalParams,
+          args: ownsEnEno ? node.arguments : stripEnEno(node.arguments) }
       }
       if (!node.resolvedType || scope.lookupLocal(node.functionName)) return null
       // The native type checker binds standard functions/conversions before
@@ -242,7 +255,23 @@ function inspectCallBindings(upstream, request) {
       const upper = node.functionName.toUpperCase()
       if (stdFunctionRegistry.lookup(upper) || stdFunctionRegistry.resolveConversion(upper)) return null
       const symbol = symbolTables.lookupFunction(node.functionName)
-      if (!symbol || !ast.functions.includes(symbol.declaration)) return null
+      if (!symbol) return null
+      const archive = librarySymbols.get(upper)
+      if (archive && archive.symbol === symbol && archive.identity.kind === 'library_function') {
+        // The native library function symbol has the reconstructed formal
+        // declarations and default-value metadata. Variadic calls remain
+        // unsupported in this initial archive-qualified projection.
+        if (symbol.variadic || ast.functions.includes(symbol.declaration)) return null
+        const params = symbol.parameters.map(param => {
+          const direction = param.isInOut ? 'inout' : param.isOutput ? 'output' : 'input'
+          return { name: param.name.toUpperCase(), direction, declaration: param.declaration,
+            required: functionParamRequired(direction,
+              param.initialValue !== undefined || param.declaration.initialValue !== undefined) }
+        })
+        return { kind: 'library_function', name: archive.identity.name, target: archive.identity,
+          params, args: stripEnEno(node.arguments) }
+      }
+      if (!ast.functions.includes(symbol.declaration)) return null
       const target = locate(symbol.declaration.sourceSpan)
       if (!target || owners.get(target.path) !== symbol.declaration) return null
       const params = declaredCallParams(symbol.declaration.varBlocks,
@@ -324,7 +353,8 @@ function inspectCallBindings(upstream, request) {
       if (bindings.length > limit) return unsupported('Native reference projection exceeds its result limit')
     }
   }
-  return { status: 'analyzed', reason: 'Scoped project calls, datatype and variable references in an error-free ST source set', bindings, typeBindings }
+  return { status: 'analyzed', reason: 'Scoped project calls, datatype and variable references in an error-free ST source set',
+    bindings, typeBindings, librarySymbols: [...librarySymbols.values()].map(item => item.identity) }
 }
 
 // The optional whole-project probe retains the existing native AST search

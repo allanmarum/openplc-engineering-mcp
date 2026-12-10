@@ -13,6 +13,8 @@ from typing import Any, Literal, cast
 from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.native_bridge import invoke_native
+from openplc_engineering_mcp.openplc.native_catalog import inspect_library_references, select_semantic_archives
+from openplc_engineering_mcp.openplc.pou_namespace import LibraryPool, library_pool
 from openplc_engineering_mcp.openplc.pou_source import split_source
 from openplc_engineering_mcp.openplc.project import (
     POU_DIRECTORIES,
@@ -264,7 +266,7 @@ def inspect_native_project(
 
 ScopedKind = Literal[
     "fb_instance", "local_read", "local_write", "local_inout", "local_reference",
-    "global_read", "global_write", "global_inout",
+    "global_read", "global_write", "global_inout", "library_function", "library_fb_instance",
 ]
 
 
@@ -288,6 +290,18 @@ class NativeTypeDependency:
 
 
 @dataclass(frozen=True)
+class NativeLibraryCallable:
+    library: str
+    version: str
+    name: str
+    kind: Literal["library_function", "library_function_block"]
+
+    @property
+    def qualified_name(self) -> str:
+        return f"{self.library}::{self.name}"
+
+
+@dataclass(frozen=True)
 class NativeCallEvidence:
     """Qualified ST calls and scoped variables tied to one immutable snapshot."""
 
@@ -296,10 +310,14 @@ class NativeCallEvidence:
     status: str
     scoped: tuple[NativeScopedSite, ...] = ()
     types: tuple[NativeTypeDependency, ...] = ()
+    libraries: tuple[NativeLibraryCallable, ...] = ()
+    pool: LibraryPool | None = None
 
     def verify_current(self) -> None:
         if self.snapshot is not None:
             self.snapshot.verify_current()
+        if self.pool is not None and library_pool() != self.pool:
+            raise ToolError("Native library pool changed during reference inspection")
 
 
 @dataclass(frozen=True)
@@ -358,8 +376,19 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
     try:
         snapshot = capture_native_project(project_path)
         payload = _native_payload(snapshot, include_model=False)
+        document = json.loads(snapshot.files["project.json"])
+        refs = inspect_library_references(document)
+        pool, selected = select_semantic_archives(refs)
+        if selected:
+            model = json.loads(payload)
+            model["libraryArchives"] = [
+                {"name": item.name, "version": item.version, "source": item.source} for item in selected
+            ]
+            payload = json.dumps(model)
         result = invoke_native("call_bindings", payload)
         snapshot.verify_current()
+        if pool is not None and library_pool() != pool:
+            raise ToolError("Native library pool changed during semantic inspection")
         if not isinstance(result, dict) or result.get("status") not in {
             "analyzed", "analysis_errors", "unsupported",
         } or not isinstance(result.get("reason"), str) or not isinstance(result.get("bindings"), list):
@@ -367,10 +396,42 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
         type_bindings = result.get("typeBindings", [])
         if not isinstance(type_bindings, list) or len(type_bindings) > 10000:
             raise ToolError("Invalid native datatype binding projection")
+        library_symbols = result.get("librarySymbols", [])
+        if not isinstance(library_symbols, list) or len(library_symbols) > 10000:
+            raise ToolError("Invalid native library callable projection")
         if result["status"] != "analyzed":
-            if result["bindings"] or type_bindings:
+            if result["bindings"] or type_bindings or library_symbols:
                 raise ToolError("Incomplete native analysis returned call bindings")
             return NativeCallEvidence(None, frozenset(), result["status"] + ": " + result["reason"])
+        allowed = {
+            (archive.name, archive.version, name.casefold(), kind)
+            for archive in selected for name, kind in archive.pous
+        }
+        library_index: dict[tuple[str, str, str, str], NativeLibraryCallable] = {}
+
+        def library_identity(value: Any) -> NativeLibraryCallable:
+            if not isinstance(value, dict) or not all(
+                isinstance(value.get(key), str) for key in ("library", "version", "name", "kind")
+            ):
+                raise ToolError("Invalid native library callable identity")
+            native_kind = value["kind"]
+            if native_kind not in {"library_function", "library_fb_instance"}:
+                raise ToolError("Invalid native library callable kind")
+            archive_kind = "function" if native_kind == "library_function" else "function-block"
+            key = (value["library"], value["version"], value["name"].casefold(), archive_kind)
+            if key not in allowed or not value["name"].isidentifier() or "::" in value["library"]:
+                raise ToolError("Native callable is not in the verified selected archive")
+            kind: Literal["library_function", "library_function_block"] = (
+                "library_function" if native_kind == "library_function" else "library_function_block"
+            )
+            return NativeLibraryCallable(value["library"], value["version"], value["name"], kind)
+
+        for value in library_symbols:
+            identity = library_identity(value)
+            key = (identity.library, identity.version, identity.name.casefold(), identity.kind)
+            if key in library_index:
+                raise ToolError("Ambiguous native library callable projection")
+            library_index[key] = identity
         sites: set[tuple[str, int, int, str]] = set()
         scoped: set[NativeScopedSite] = set()
         coordinates: dict[str, _BodyCoordinates] = {}
@@ -401,7 +462,7 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                 continue
             if kind not in {
                 "fb_instance", "local_read", "local_write", "local_inout", "local_reference",
-                *global_kinds,
+                "library_function", "library_fb_instance", *global_kinds,
             }:
                 raise ToolError("Invalid native scoped reference kind")
             target_name = None
@@ -417,6 +478,16 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                         or target_path.stem != target["name"] or target_path.suffix.lower() != ".st"):
                     raise ToolError("Invalid native FB declaration identity")
                 target_name = target["name"]
+            if kind in {"library_function", "library_fb_instance"}:
+                identity = library_identity(binding.get("target"))
+                key = (identity.library, identity.version, identity.name.casefold(), identity.kind)
+                if library_index.get(key) != identity or (
+                    kind == "library_function" and identity.kind != "library_function"
+                ) or (kind == "library_fb_instance" and identity.kind != "library_function_block"):
+                    raise ToolError("Unverified native library call target")
+                if kind == "library_function" and name.casefold() != identity.name.casefold():
+                    raise ToolError("Native function token differs from archive declaration")
+                target_name = identity.qualified_name
             scoped.add(NativeScopedSite(
                 path, position[1], position[2], name, cast(ScopedKind, kind), target_name,
             ))
@@ -447,8 +518,9 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
         return NativeCallEvidence(
             snapshot, frozenset(sites), "analyzed: " + result["reason"], ordered,
             tuple(sorted(types, key=lambda x: (x.path, x.target.casefold(), x.target_path))),
+            tuple(sorted(library_index.values(), key=lambda x: x.qualified_name.casefold())), pool,
         )
-    except (ToolError, UnicodeError):
+    except (ToolError, UnicodeError, OSError):
         return NativeCallEvidence(
             None, frozenset(), "incomplete: native call projection could not be verified",
         )

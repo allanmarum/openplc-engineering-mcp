@@ -618,3 +618,69 @@ def test_native_datatype_rejects_mismatched_target(project: Path, monkeypatch: p
     assert evidence.snapshot is None
     assert not evidence.types
     assert evidence.status.startswith("incomplete")
+
+
+
+def test_native_selected_library_function_and_fb(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A synthetic manifest-only archive isolates semantic binding from C++
+    # linking and runtime availability. The pinned native archive parser and
+    # compiler register its actual function and FB symbols.
+    pool = project.parent / "semantic-library-pool"
+    pool.mkdir()
+    archive = {
+        "formatVersion": 1,
+        "manifest": {
+            "name": "mcp-semantic-probe", "version": "1.0.0", "namespace": "mcp_probe",
+            "isBuiltin": False, "headers": [], "types": [],
+            "functions": [{"name": "McpProbeAdd", "returnType": "INT", "parameters": [
+                {"name": "value", "type": "INT", "direction": "input"},
+            ]}],
+            "functionBlocks": [{
+                "name": "McpProbeDrive", "inputs": [{"name": "Enable", "type": "BOOL"}],
+                "outputs": [{"name": "Running", "type": "BOOL"}], "inouts": [],
+            }],
+        },
+        "chunks": [], "dependencies": [],
+    }
+    file = pool / "probe.stlib"
+    file.write_text(json.dumps(archive))
+    monkeypatch.setenv("OPENPLC_MCP_LIBRARY_ROOTS", str(pool))
+    metadata = json.loads((project / "project.json").read_text())
+    metadata["data"]["libraries"] = [{"name": "mcp-semantic-probe", "version": "1.0.0"}]
+    (project / "project.json").write_text(json.dumps(metadata))
+    (project / "pous/programs/main.st").write_text(
+        "PROGRAM main\nVAR\n    drive : McpProbeDrive;\n    delta : INT;\n"
+        "    resultValue : INT;\n    ready : BOOL;\nEND_VAR\n"
+        "resultValue := McpProbeAdd(delta);\n"
+        "drive(Enable := ready, Running => ready);\nEND_PROGRAM\n"
+    )
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    for name, kind, line, column in (
+        ("McpProbeAdd", "library_function", 1, 16),
+        ("McpProbeDrive", "library_function_block", 2, 1),
+    ):
+        qualified = f"mcp-semantic-probe::{name}"
+        result = find_references(str(project), qualified, symbol_kind=kind)
+        assert result["target"]["resolution"] == "resolved", result
+        assert [(site["kind"], site["resolution"], site["line"], site["column"])
+                for site in result["references"]] == [("call", "resolved", line, column)], result
+        deps = get_dependencies(str(project), "main")
+        assert [e["site"] for e in deps["dependencies"] if e["target"] == qualified] == result["references"]
+    local = find_references(str(project), "main.delta")
+    assert [(s["kind"], s["resolution"]) for s in local["references"]] == [("read", "resolved")], local
+    local_fb = find_references(str(project), "main.drive")
+    assert [(s["kind"], s["resolution"]) for s in local_fb["references"]] == [("call", "resolved")], local_fb
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    # A unique exact version is not sufficient with a second installed
+    # version under the same name; neither archive can become binding proof.
+    archive["manifest"]["version"] = "2.0.0"
+    (pool / "duplicate.stlib").write_text(json.dumps(archive))
+    ambiguous = find_references(str(project), "mcp-semantic-probe::McpProbeAdd")
+    assert ambiguous["target"]["resolution"] != "resolved"
+    assert not any(s["resolution"] == "resolved" for s in ambiguous["references"])
+    (pool / "duplicate.stlib").unlink()
+    metadata["data"]["libraries"][0]["version"] = "9.0.0"
+    (project / "project.json").write_text(json.dumps(metadata))
+    wrong_version = find_references(str(project), "mcp-semantic-probe::McpProbeAdd")
+    assert wrong_version["target"]["resolution"] != "resolved"

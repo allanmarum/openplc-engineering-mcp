@@ -756,6 +756,33 @@ def _native_type_sites(
     }]
 
 
+def _native_library_sites(
+    evidence: NativeCallEvidence, pou: PouInfo, content: str, target: str
+) -> list[ReferenceSite]:
+    matches = [
+        identity for identity in evidence.libraries
+        if _casefold_equal(identity.qualified_name, target)
+    ]
+    if len(matches) != 1:
+        return []
+    identity = matches[0]
+    return [
+        {
+            "pou_name": pou["name"], "pou_language": pou["language"], "kind": "call",
+            "line": binding.line, "column": binding.column, "node_id": None, "rung_id": None,
+            "scope": "body", "resolution": "resolved",
+            "notes": [
+                f'Confirmed: native selected library callable "{identity.qualified_name}" '
+                f'(archive version {identity.version}).',
+                "The coordinates identify the persisted call or instance token; no library code was executed.",
+            ],
+        }
+        for binding in _native_scoped_sites(evidence, pou["path"], content)
+        if binding.kind in ("library_function", "library_fb_instance")
+        and binding.target is not None and _casefold_equal(binding.target, target)
+    ]
+
+
 def _native_global_sites(
     evidence: NativeCallEvidence, pou: PouInfo, content: str, target: str, index: SymbolIndex
 ) -> list[ReferenceSite]:
@@ -864,13 +891,16 @@ def _qualify_local_site(
                 site["notes"] = ["Native local declaration binding confirmed; access role is incomplete."]
                 return
             roles: dict[str, ReferenceKind] = {
-                "fb_instance": "call", "local_read": "read", "local_write": "write", "local_inout": "write",
+                "fb_instance": "call", "library_fb_instance": "call",
+                "local_read": "read", "local_write": "write", "local_inout": "write",
             }
             site["kind"] = roles[binding.kind]
             site["resolution"] = "resolved"
             site["notes"] = ["Confirmed: native STruC++ local declaration and access role."]
             if binding.kind == "fb_instance":
                 site["notes"].append(f'Native project FB type: "{binding.target}".')
+            if binding.kind == "library_fb_instance":
+                site["notes"].append(f'Native selected library FB type: "{binding.target}".')
             if binding.kind == "local_inout":
                 site["notes"].append(
                     "Native VAR_IN_OUT binding permits both reading and writing this actual."
@@ -915,8 +945,8 @@ def find_references(
         "Scoped ST calls and variable references use native semantic evidence; "
         "other sites are candidates.",
         "Python and C++ dynamic references are classified unsupported/unresolved.",
-        "Library-provided symbols without installed .stlib signatures resolve only when the "
-        "name matches a project or built-in identifier.",
+        "Explicit library::callable identities require a verified selected .stlib and native binding; "
+        "unqualified library names retain existing project-symbol search behavior.",
         "line/column coordinates are 1-based against read_pou().body_text, not the full file.",
     ]
 
@@ -928,6 +958,14 @@ def find_references(
 
     target_case = symbol_name.strip()
     target_resolution, candidates, target_canonical = _resolve_target(index, target_case, symbol_kind)
+    library_targets = [
+        item for item in call_evidence.libraries
+        if _casefold_equal(item.qualified_name, target_case)
+        and symbol_kind in (None, item.kind)
+    ]
+    if len(library_targets) == 1:
+        target_resolution, candidates = "resolved", [library_targets[0].kind]
+        target_canonical = library_targets[0].qualified_name
     local_target = (
         _local_target(project_path, target_case, limitations)
         if symbol_kind in (None, "local_variable") else None
@@ -993,7 +1031,14 @@ def find_references(
         if (local_target is None and target_resolution == "resolved"
                 and symbol_kind in (None, "data_type")):
             references.extend(_native_type_sites(call_evidence, pou, content, target_canonical, index))
-        native_positions = {(site["line"], site["column"]) for site in instance_sites + global_sites}
+        library_sites = (
+            _native_library_sites(call_evidence, pou, content, target_canonical)
+            if len(library_targets) == 1 else []
+        )
+        references.extend(library_sites)
+        native_positions = {
+            (site["line"], site["column"]) for site in instance_sites + global_sites + library_sites
+        }
 
         if language in ("ld", "fbd"):
             try:
@@ -1031,7 +1076,8 @@ def find_references(
         scoped_bindings: dict[tuple[int, int], list[NativeScopedSite]] = {}
         if local_target is not None:
             for binding in _native_scoped_sites(call_evidence, pou["path"], content):
-                if (binding.kind == "fb_instance" or binding.kind.startswith("local_")) and (
+                if (binding.kind in ("fb_instance", "library_fb_instance")
+                        or binding.kind.startswith("local_")) and (
                     _casefold_equal(binding.name, local_target[1])
                 ):
                     scoped_bindings.setdefault((binding.line, binding.column), []).append(binding)
@@ -1245,6 +1291,15 @@ def _dependency_edges_for_names(
         for site in _native_type_sites(call_evidence, source, content, name, index):
             edges.append({"source": source["name"], "target": name, "kind": "type", "site": site})
 
+    library_targets = {
+        binding.target for binding in _native_scoped_sites(call_evidence, source["path"], content)
+        if binding.kind in ("library_function", "library_fb_instance") and binding.target is not None
+        and binding.target.casefold() in requested
+    }
+    for target in sorted(library_targets, key=str.casefold):
+        for site in _native_library_sites(call_evidence, source, content, target):
+            edges.append({"source": source["name"], "target": target, "kind": "call", "site": site})
+
     # The IEC interface is structural evidence even for graphical or hybrid bodies.
     # Match the declared type, not arbitrary identifiers in an array bound.
     type_names = index.data_types | index.elementary | index.function_blocks | index.builtin_function_blocks
@@ -1318,6 +1373,7 @@ def get_dependencies(project_path: str, pou_name: str) -> GetDependenciesResult:
     candidate_names.update(index.gvl_members.values())
     candidate_names.update(index.builtins)
     candidate_names.update(index.elementary)
+    candidate_names.update(item.qualified_name for item in call_evidence.libraries)
 
     source_language = source["language"]
     if source_language in ("python", "cpp"):
