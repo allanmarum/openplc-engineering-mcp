@@ -18,8 +18,10 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 Operation = Literal[
     "parse_variables", "parse_datatype", "roundtrip_datatype", "roundtrip_pou",
-    "pou_identity", "validate_declarations", "serialize_pou", "parse_graphical_body",
-    "builtin_catalog", "library_catalog", "build_graph", "project_model",
+    "pou_identity", "inspect_pou_header", "validate_declarations", "serialize_pou", "parse_graphical_body",
+    "builtin_catalog", "library_catalog", "build_graph", "project_model", "configuration_projection",
+    "library_manifest", "library_references", "library_selection",
+    "namespace_collision", "language_vocabulary", "call_bindings",
 ]
 _PIN = "cc4b3bf874628deae0cdf71bc1ac20ec18ee342a"
 _LOCK_SHA = "fb3943fd0d0f2652c281c915421fb0b8ec6c549ca2ad802dca8c405e3f78a823"
@@ -82,13 +84,21 @@ def invoke_native(operation: Operation, source: str, **fields: str) -> Any:
         "roundtrip_datatype": {"name"},
         "roundtrip_pou": {"language", "kind"},
         "pou_identity": {"language", "kind"},
+        "inspect_pou_header": {"kind", "documentation"},
         "validate_declarations": set(),
         "serialize_pou": {"name", "kind", "language", "return_type", "documentation", "body"},
         "parse_graphical_body": {"language"},
         "builtin_catalog": set(),
         "library_catalog": set(),
+        "library_manifest": set(),
+        "library_references": set(),
+        "library_selection": set(),
+        "namespace_collision": {"name"},
+        "language_vocabulary": set(),
         "build_graph": {"name", "kind", "language", "spec"},
         "project_model": {"query", "kind"},
+        "call_bindings": set(),
+        "configuration_projection": {"scope"},
     }
     if operation not in expected_fields:
         raise ToolError("Unsupported native bridge operation")
@@ -99,8 +109,19 @@ def invoke_native(operation: Operation, source: str, **fields: str) -> Any:
         raise ToolError("Native OpenPLC bridge request exceeds the size limit")
     root, node = _configuration()
     # Check installation even on a hit. Never cache failure or a mutable object.
-    cacheable = operation != "build_graph" and len(request) <= _CACHE_ITEM_LIMIT
-    key = (root, node, request)
+    # Full project and communication requests can contain persisted credentials.
+    cacheable = (
+        operation not in {"build_graph", "project_model", "call_bindings"}
+        and (len(request) <= _CACHE_ITEM_LIMIT or operation == "library_manifest")
+        and not (operation == "configuration_projection" and fields.get("scope") == "communication")
+    )
+    # Archives can contain large source bodies; retain only a bounded manifest
+    # projection keyed by the exact request digest, not the archive contents.
+    cache_key = (
+        "library-manifest:" + hashlib.sha256(request.encode("utf-8")).hexdigest()
+        if operation == "library_manifest" else request
+    )
+    key = (root, node, cache_key)
     if cacheable:
         with _CACHE_LOCK:
             if key in _CACHE:

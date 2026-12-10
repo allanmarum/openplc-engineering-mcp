@@ -147,7 +147,7 @@ The instance `task` field identifies the configured Task, while `program` identi
 
 For a cyclic Task, `get_execution_configuration()` preserves the original IEC `TIME` interval string such as `T#20ms` or `T#1s`. For an interrupt Task, the public MCP contract returns `interval: null` rather than exposing the stored interval field as cyclic timing. An interrupt Task persisted by the editor also carries its `single` event-signal field (the IEC `SINGLE`/`MULTI` operand); the public contract does not expose it.
 
-A project with no execution configuration returns empty Task and Program Instance lists. If Task or Program Instance data is present but structurally malformed, the MCP raises a tool error rather than returning misleading data.
+A project with no execution configuration returns empty Task and Program Instance lists. The scoped read uses the pinned native Task and Program Instance schemas and preserves the existing integer-priority and interrupt-interval projections. If data is present but structurally malformed, the MCP raises a tool error rather than returning misleading data.
 
 `globalVariables` is physically adjacent to Tasks and Instances but is outside this inspection operation; it is exposed by `list_global_variables()`.
 
@@ -175,7 +175,7 @@ alias?: string
 
 The MCP preserves each active mapping's stored order, physical `pin`, and IEC `address` string. It maps `pinType` to the public `pin_type` field and returns a missing optional alias as `null`. It does not parse or normalize the complete IEC address grammar.
 
-When `devices/configuration.json` is absent, the MCP follows the current OpenPLC schema default of `OpenPLC Simulator`. A missing `devices/pin-mapping.json`, an empty mapping object, or an active board with no mapping is a valid empty I/O configuration. Existing but malformed JSON or malformed current-format device structures are tool errors rather than defaults, because returning a partial or silently repaired engineering view would be misleading through MCP.
+Stored board and pin fields use the pinned native device schemas, without enabling legacy migration or inspecting live I/O. When `devices/configuration.json` is absent, the MCP follows the current OpenPLC schema default of `OpenPLC Simulator`. A missing `devices/pin-mapping.json`, an empty mapping object, or an active board with no mapping is a valid empty I/O configuration. Existing but malformed JSON or malformed current-format device structures are tool errors rather than defaults, because returning a partial or silently repaired engineering view would be misleading through MCP.
 
 The OpenPLC Editor's schema still contains two compatibility behaviors that are intentionally not part of the MCP contract: the flat pin array and the old per-pin `name` field that is migrated to `alias`. Encountering either representation causes `get_io_configuration()` to report an unsupported project format.
 

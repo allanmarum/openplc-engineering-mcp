@@ -86,3 +86,16 @@ def test_require_language_rejects_unknown() -> None:
 
     with pytest.raises(ToolError, match="Unknown language"):
         require_language("cobol")
+
+
+def test_public_language_matrix_uses_native_vocabulary() -> None:
+    from openplc_engineering_mcp.openplc.native_bridge import invoke_native
+
+    native = invoke_native("language_vocabulary", "")
+    public = get_supported_languages()
+    for entry in public["languages"]:
+        native_entry = native["languages"][entry["id"]]
+        assert entry["file_extensions"] == native_entry["extensions"]
+        assert entry["legal_pou_kinds"] == native_entry["kinds"]
+    for language, vocabulary in public["graphical_vocabulary"].items():
+        assert {node["kind"] for node in vocabulary["nodes"]} == set(native["graphical"][language])

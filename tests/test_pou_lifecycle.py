@@ -5,11 +5,13 @@ import json
 from pathlib import Path
 
 import pytest
-from conftest import requires_symlinks
+from conftest import copy_native_library, requires_symlinks
 from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc import pou_lifecycle
+from openplc_engineering_mcp.openplc.native_bridge import invoke_native
 from openplc_engineering_mcp.openplc.pou_lifecycle import create_pou, delete_pou, duplicate_pou, rename_pou
+from openplc_engineering_mcp.openplc.pou_namespace import library_pool
 from openplc_engineering_mcp.openplc.pous import PouType, read_pou, update_pou
 
 
@@ -18,10 +20,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("OPENPLC_MCP_WORKSPACE_ROOTS", str(tmp_path))
     pool = tmp_path / "library-pool"
     pool.mkdir()
-    (pool / "standard.stlib").write_text(json.dumps({
-        "manifest": {"name": "standard", "functions": [{"name": "LibraryFunction"}],
-                     "functionBlocks": [], "types": []}
-    }), encoding="utf-8")
+    copy_native_library(pool / "standard.stlib")
     monkeypatch.setenv("OPENPLC_MCP_LIBRARY_ROOTS", str(pool))
     root = tmp_path / "project"
     for folder in ("programs", "functions", "function-blocks"):
@@ -183,8 +182,84 @@ def test_create_requires_trusted_library_namespace(project: Path, monkeypatch: p
 
 
 def test_create_rejects_installed_library_symbol(project: Path) -> None:
-    with pytest.raises(ToolError, match="native library symbol"):
-        create_pou(str(project), "libraryFUNCTION", "function-block", "st", True)
+    # OSCAT has non-keyword callables, unlike many IEC-standard names.
+    pool = project.parent / "library-pool"
+    copy_native_library(pool / "oscat.stlib", "oscat-basic.stlib")
+    archive = library_pool().archives[str(pool / "oscat.stlib")]
+    for name, _ in archive.pous:
+        try:
+            invoke_native("pou_identity", name, language="st", kind="function-block")
+        except ToolError:
+            continue
+        with pytest.raises(ToolError, match="native library symbol"):
+            create_pou(str(project), name.lower(), "function-block", "st", True)
+        return
+    pytest.fail("Pinned optional archive has no legal non-keyword callable to probe")
+
+
+def test_create_rejects_native_gvl_backing_type_name(project: Path) -> None:
+    metadata = project / "project.json"
+    document = json.loads(metadata.read_text())
+    document["data"] = {"globalVariableLists": [{"name": "Plant", "variables": []}]}
+    metadata.write_text(json.dumps(document))
+    with pytest.raises(ToolError, match="type name of global variable list"):
+        create_pou(str(project), "plant_type", "program", "st", True)
+    assert not list((project / "pous" / "programs").iterdir())
+
+
+def test_create_rejects_ambiguous_active_library(project: Path) -> None:
+    pool = project.parent / "library-pool"
+    archive = next(iter(library_pool().archives.values()))
+    copy_native_library(pool / "duplicate.stlib")
+    metadata = project / "project.json"
+    document = json.loads(metadata.read_text())
+    document["data"] = {"libraries": [{"name": archive.name, "version": archive.version}]}
+    metadata.write_text(json.dumps(document))
+    with pytest.raises(ToolError, match="missing or ambiguous active library"):
+        create_pou(str(project), "Demo", "program", "st", True)
+
+
+def test_create_rejects_multiple_active_library_versions(project: Path) -> None:
+    pool = project.parent / "library-pool"
+    archive = next(iter(library_pool().archives.values()))
+    alternate = json.loads((pool / "standard.stlib").read_text(encoding="utf-8"))
+    alternate["manifest"]["version"] = "999.0.0"
+    (pool / "alternate.stlib").write_text(json.dumps(alternate), encoding="utf-8")
+    metadata = project / "project.json"
+    document = json.loads(metadata.read_text())
+    document["data"] = {"libraries": [{"name": archive.name, "version": archive.version}]}
+    metadata.write_text(json.dumps(document))
+    with pytest.raises(ToolError, match="missing or ambiguous active library"):
+        create_pou(str(project), "Demo", "program", "st", True)
+    assert not list((project / "pous" / "programs").iterdir())
+
+
+def test_create_rejects_active_library_version_mismatch(project: Path) -> None:
+    archive = next(iter(library_pool().archives.values()))
+    metadata = project / "project.json"
+    document = json.loads(metadata.read_text())
+    document["data"] = {"libraries": [{"name": archive.name, "version": "999.0.0"}]}
+    metadata.write_text(json.dumps(document))
+    with pytest.raises(ToolError, match="missing or ambiguous active library"):
+        create_pou(str(project), "Demo", "program", "st", True)
+    assert not list((project / "pous" / "programs").iterdir())
+
+
+def test_create_accepts_unique_native_active_library(project: Path) -> None:
+    archive = next(iter(library_pool().archives.values()))
+    metadata = project / "project.json"
+    document = json.loads(metadata.read_text())
+    document["data"] = {"libraries": [{"name": archive.name, "version": archive.version}]}
+    metadata.write_text(json.dumps(document))
+    assert create_pou(str(project), "Demo", "program", "st", True)["name"] == "Demo"
+
+
+def test_create_rejects_invalid_native_archive(project: Path) -> None:
+    invalid = project.parent / "library-pool" / "invalid.stlib"
+    invalid.write_text(json.dumps({"manifest": {"name": "bad", "version": "1", "functions": [None]}}))
+    with pytest.raises(ToolError, match="Invalid native library archive"):
+        create_pou(str(project), "Demo", "program", "st", True)
+    assert not list((project / "pous" / "programs").iterdir())
 
 
 def test_create_rejects_hmi_and_ethercat_names(project: Path) -> None:
@@ -289,6 +364,9 @@ def test_rename_function_block_type_declaration(project: Path) -> None:
     )
     path = "pous/programs/Caller.st"
     before = (project / path).read_bytes()
+    with pytest.raises(ToolError, match="referenced by"):
+        delete_pou(str(project), "MotorBlock", created["content_hash"])
+    assert (project / path).read_bytes() == before
     rename_pou(str(project), "MotorBlock", "DriveBlock", created["content_hash"], True,
                {path: caller["content_hash"]})
     assert (project / path).read_bytes() == before.replace(b"MotorBlock", b"DriveBlock")

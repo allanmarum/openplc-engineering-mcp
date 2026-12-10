@@ -8,6 +8,8 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { createRequire } = require('node:module')
+const { inspectPouHeader, projectVariable, projectDatatype } = require('./native_inspection.cjs')
+const catalog = require('./native_catalog.cjs')
 
 function loadUpstream(root) {
   const upstream = createRequire(path.join(root, 'package.json'))
@@ -48,29 +50,19 @@ function main() {
     return { folder: extensions.getFolderFromPouType(kind), extension: extensions.getExtensionFromLanguage(language) }
   }
 
-  function libraryCatalog(archive) {
-    const library = upstream('./src/frontend/utils/stlib-to-system-library').stlibToSystemLibrary(archive)
-    const resolvePins = load('function-block-pins').resolveFunctionBlockPins
-    return library.pous.map(pou => ({
-      name: pou.name,
-      kind: pou.type,
-      library: library.name,
-      pins: (pou.type === 'function-block'
-        ? resolvePins(pou.name, [], [archive.manifest])
-        : pou.variables).map(pin => ({ name: pin.name, class: pin.class, type: pin.type.value })),
-    }))
-  }
-
   switch (request.operation) {
+    case 'call_bindings':
+      return require('./native_project.cjs').inspectCallBindings(upstream, request)
     case 'project_model':
       return require('./native_project.cjs').inspectProject(upstream, request)
+    case 'configuration_projection':
+      return require('./native_configuration.cjs').inspectConfiguration(upstream, request)
     case 'build_graph': {
       identity(request.name, request.kind, request.language)
       const variables = request.source.trim() ? declarations(request.source, true) : []
       return require('./native_graph.cjs').buildGraph(upstream, process.argv[2], request, variables)
     }
     case 'builtin_catalog': {
-      const parseArchive = upstream('./src/backend/shared/library/parse-stlib-archive').parseStlibArchive
       const { BASE_TYPE_NAMES } = upstream('./src/frontend/utils/iec-types-registry')
       const { builtinFunctions } = upstream('./src/frontend/utils/keywords')
       const directory = path.join(process.argv[2], 'node_modules', 'strucpp', 'libs')
@@ -78,9 +70,9 @@ function main() {
       const function_blocks = Object.create(null)
       for (const file of fs.readdirSync(directory).sort()) {
         if (!file.endsWith('.stlib')) continue
-        const archive = parseArchive(fs.readFileSync(path.join(directory, file), 'utf8'))
+        const archive = catalog.parseArchive(upstream, fs.readFileSync(path.join(directory, file), 'utf8'))
         if (!archive.manifest.isBuiltin) continue
-        for (const pou of libraryCatalog(archive)) {
+        for (const pou of catalog.libraryCatalog(upstream, archive)) {
           const index = pou.kind === 'function-block' ? function_blocks : functions
           if (!Object.hasOwn(index, pou.name)) index[pou.name] = []
           index[pou.name].push({ library: pou.library, pins: pou.pins })
@@ -92,11 +84,24 @@ function main() {
       return { elementary_types: BASE_TYPE_NAMES, functions, function_blocks }
     }
     case 'library_catalog': {
-      const archive = upstream('./src/backend/shared/library/parse-stlib-archive').parseStlibArchive(request.source)
-      return { name: archive.manifest.name, version: archive.manifest.version, pous: libraryCatalog(archive) }
+      const archive = catalog.parseArchive(upstream, request.source)
+      return { name: archive.manifest.name, version: archive.manifest.version,
+        pous: catalog.libraryCatalog(upstream, archive) }
     }
+    case 'library_manifest':
+      return catalog.archiveMetadata(catalog.parseArchive(upstream, request.source))
+    case 'library_references':
+      return catalog.libraryReferences(upstream, JSON.parse(request.source))
+    case 'library_selection':
+      return catalog.selectOptInArchives(upstream, JSON.parse(request.source))
+    case 'namespace_collision':
+      return catalog.namespaceCollision(upstream, JSON.parse(request.source), request.name)
+    case 'language_vocabulary':
+      return catalog.languageVocabulary(upstream)
     case 'pou_identity':
       return identity(request.source, request.kind, request.language)
+    case 'inspect_pou_header':
+      return inspectPouHeader(upstream, request.source, request.documentation, request.kind)
     case 'validate_declarations':
       declarations(request.source, true)
       return true
@@ -134,37 +139,13 @@ function main() {
       }
       return graph
     }
-    case 'parse_variables': {
-      return declarations(request.source).map(v => ({
-        name: v.name,
-        class: v.class,
-        type: v.type.value,
-        location: v.location || null,
-        initial_value: v.initialValue ?? null,
-        documentation: v.documentation || null,
-      }))
-    }
+    case 'parse_variables':
+      return declarations(request.source).map(projectVariable)
     case 'parse_datatype': {
       if (typeof request.name !== 'string') throw new Error('Missing data type identity')
       const result = load('data-type-declarations').parseDataTypeFromText(request.source, request.name)
       if (result.error || !result.dataType) throw new Error(result.error || 'No data type returned')
-      const dt = result.dataType
-      switch (dt.derivation) {
-        case 'enumerated':
-          return { name: dt.name, kind: dt.derivation, values: dt.values.map(v => v.description),
-            initial_value: dt.initialValue || null }
-        case 'structure':
-          return { name: dt.name, kind: dt.derivation, fields: dt.variable.map(v => ({
-            name: v.name, type: v.type.value,
-            initial_value: v.initialValue?.simpleValue?.value ?? null,
-            documentation: v.documentation || null,
-          })) }
-        case 'array':
-          return { name: dt.name, kind: dt.derivation, base_type: dt.baseType.value,
-            dimensions: dt.dimensions.map(d => d.dimension), initial_value: dt.initialValue || null }
-        default:
-          throw new Error('Unsupported native data type representation')
-      }
+      return projectDatatype(result.dataType)
     }
     case 'roundtrip_datatype': {
       const result = load('data-type-declarations').parseDataTypeFromText(request.source, request.name)

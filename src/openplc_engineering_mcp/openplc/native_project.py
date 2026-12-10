@@ -1,24 +1,33 @@
 """Strict, read-only snapshot integration with the pinned Editor parser and store."""
 
+import hashlib
 import json
 import os
+from bisect import bisect_right
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from types import MappingProxyType
+from typing import Any, Literal, cast
 
 from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.native_bridge import invoke_native
 from openplc_engineering_mcp.openplc.pou_source import split_source
 from openplc_engineering_mcp.openplc.project import (
+    POU_DIRECTORIES,
+    POU_LANGUAGES,
+    ProjectType,
     is_contained,
     list_source_files,
-    load_project_snapshot,
     metadata_content_hash,
+    parse_project_metadata,
     recognized_project_files,
+    resolve_project_root,
 )
 
-_FOLDERS = {"programs": "program", "function-blocks": "function-block", "functions": "function"}
-_LANGUAGES = {".st": "st", ".il": "il", ".ld": "ld", ".fbd": "fbd", ".py": "python", ".cpp": "cpp"}
+_FOLDERS = {Path(directory).name: kind for kind, directory in POU_DIRECTORIES}
+_LANGUAGES = POU_LANGUAGES
 _LIMIT = 3 * 1024 * 1024
 
 
@@ -59,21 +68,59 @@ def _snapshot(root: Path) -> dict[str, bytes]:
     return files
 
 
-def inspect_native_project(
-    project_path: str, *, query: str = "", kind: str = ""
-) -> dict[str, Any]:
-    """Parse an exact, bounded snapshot; reject incomplete or lossy native models."""
-    root, name, project_type, document, metadata = load_project_snapshot(project_path)
+@dataclass(frozen=True)
+class NativeProjectSnapshot:
+    """A bounded byte snapshot, shared by native model projections and verification."""
+
+    root: Path
+    name: str
+    project_type: ProjectType
+    files: Mapping[str, bytes]
+
+    @property
+    def content_hash(self) -> str:
+        """Preserve the public metadata-only optimistic-concurrency token."""
+        return metadata_content_hash(
+            self.files["project.json"],
+            self.files.get("library.json") if self.project_type == "plc-library" else None,
+        )
+
+    @property
+    def snapshot_hash(self) -> str:
+        """Private full engineering revision; framed paths and bytes avoid ambiguity."""
+        digest = hashlib.sha256(b"openplc-mcp-native-snapshot-v1\0")
+        for path, content in sorted(self.files.items()):
+            encoded = path.encode("utf-8")
+            digest.update(len(encoded).to_bytes(8, "big"))
+            digest.update(encoded)
+            digest.update(len(content).to_bytes(8, "big"))
+            digest.update(content)
+        return "sha256:" + digest.hexdigest()
+
+    def verify_current(self) -> None:
+        if self.files != _snapshot(self.root):
+            raise ToolError("Project changed during native model inspection")
+
+
+def capture_native_project(project_path: str) -> NativeProjectSnapshot:
+    """Read metadata from the same bounded snapshot passed to the native parser."""
+    root = resolve_project_root(project_path)
     files = _snapshot(root)
-    if files.get("project.json") != metadata:
-        raise ToolError("Project metadata changed during native snapshot")
+    if "project.json" not in files:
+        raise ToolError(f'OpenPLC project not recognized: "{root}" does not contain project.json')
+    name, project_type, document = parse_project_metadata(files["project.json"])
     data = document.get("data")
     if isinstance(data, dict) and (
         "configurations" in data or data.get("pous") or data.get("dataTypes")
     ):
         raise ToolError("Unsupported legacy project format; migrate embedded project artifacts first")
+    return NativeProjectSnapshot(root, name, project_type, MappingProxyType(files))
+
+
+def _native_payload(snapshot: NativeProjectSnapshot, *, include_model: bool) -> str:
+    """Prepare native parser inputs and independent persisted POU identity/body checks."""
     try:
-        text = {key: value.decode("utf-8") for key, value in files.items()}
+        text = {key: value.decode("utf-8") for key, value in snapshot.files.items()}
         for key, value in text.items():
             if key.endswith(".json") and not isinstance(json.loads(value), dict):
                 raise ToolError(f"Expected a JSON object in {key}")
@@ -110,21 +157,261 @@ def inspect_native_project(
             body = json.loads(source.body) if language in {"ld", "fbd"} else source.body.strip()
             expected.append({
                 "name": path.stem, "kind": pou_kind, "language": language,
+                "path": item["relativePath"],
                 "body": body, "returnType": source.return_type,
+                "header": source.header, "documentation": source.documentation,
+                "declarations": source.declarations,
             })
-        payload = json.dumps({"raw": raw, "expected": expected, "name": name, "type": project_type})
+        return json.dumps({
+            "raw": raw, "expected": expected, "name": snapshot.name, "type": snapshot.project_type,
+            "includeModel": include_model,
+        })
     except (UnicodeError, ValueError) as exc:
         raise ToolError(f"Invalid native project snapshot: {exc}") from exc
-    result = invoke_native("project_model", payload, query=query, kind=kind)
-    if files != _snapshot(root):
-        raise ToolError("Project changed during native model inspection")
-    if not isinstance(result, dict) or not isinstance(result.get("warnings"), list):
+
+
+def _validate_result(
+    result: Any, snapshot: NativeProjectSnapshot, *, query: str, include_model: bool
+) -> dict[str, Any]:
+    """Reject missing or ill-shaped bridge projections before consumers can use them."""
+    if not isinstance(result, dict):
         raise ToolError("Invalid native project model result")
-    result["name"] = name
-    result["type"] = project_type
-    result["content_hash"] = metadata_content_hash(
-        metadata, files.get("library.json") if project_type == "plc-library" else None
-    )
-    if isinstance(result.get("summary"), dict):
-        result["summary"]["files"] = sorted(files)
+    warnings = result.get("warnings")
+    if not isinstance(warnings, list) or not all(isinstance(item, str) for item in warnings):
+        raise ToolError("Invalid native project model warnings")
+    if warnings:
+        # A partial model must never be treated as an authoritative projection.
+        return {"warnings": warnings}
+    required = ["summary"]
+    if query:
+        required.append("evidence")
+    if include_model:
+        required.append("model")
+    if any(not isinstance(result.get(key), dict) for key in required):
+        raise ToolError("Incomplete native project model result")
+    summary = result["summary"]
+    if summary.get("name") != snapshot.name or summary.get("type") != snapshot.project_type:
+        raise ToolError("Invalid native project summary identity")
+    for key in ("datatypes", "global_variables"):
+        if not isinstance(summary.get(key), list) or not all(isinstance(x, str) for x in summary[key]):
+            raise ToolError("Invalid native project summary collection")
+    for key, fields in (
+        ("pous", ("programs", "function_blocks", "functions")),
+        ("execution", ("tasks", "program_instances")),
+    ):
+        group = summary.get(key)
+        if not isinstance(group, dict) or any(
+            not isinstance(group.get(field), list) or not all(isinstance(x, str) for x in group[field])
+            for field in fields
+        ):
+            raise ToolError("Invalid native project summary collection")
+    io = summary.get("io")
+    if "io" not in summary or (
+        snapshot.project_type == "plc-library" and io is not None
+    ) or (
+        snapshot.project_type == "plc-project" and (
+            not isinstance(io, dict) or not isinstance(io.get("device_board"), str)
+            or type(io.get("mapping_count")) is not int or io["mapping_count"] < 0
+        )
+    ):
+        raise ToolError("Invalid native project I/O summary")
+    if include_model:
+        model = result["model"]
+        arrays = ("pous", "dataTypes", "globalVariableLists", "libraries", "servers", "remoteDevices")
+        if any(not isinstance(model.get(key), list) for key in arrays):
+            raise ToolError("Invalid native engineering model collections")
+        inspection = model.get("inspection")
+        if not isinstance(inspection, dict) or any(
+            not isinstance(inspection.get(key), list)
+            for key in ("pouInterfaces", "datatypes", "libraries", "pouSignatures")
+        ):
+            raise ToolError("Invalid native inspection projections")
+        configuration = inspection.get("configuration")
+        if not isinstance(configuration, dict) or any(
+            key not in configuration for key in ("execution", "globals", "gvls", "io", "communication")
+        ):
+            raise ToolError("Invalid native configuration projections")
+        resource = model.get("resource")
+        if not isinstance(resource, dict) or any(
+            not isinstance(resource.get(key), list) for key in ("tasks", "instances", "globalVariables")
+        ):
+            raise ToolError("Invalid native engineering resource")
+        if not isinstance(model.get("deviceConfiguration"), dict) or not isinstance(
+            model.get("devicePinMapping"), dict
+        ):
+            raise ToolError("Invalid native device configuration")
     return result
+
+
+def inspect_native_project(
+    project_path: str, *, query: str = "", kind: str = "", include_model: bool = False
+) -> dict[str, Any]:
+    """Return a verified native projection; detailed model data is private and opt-in."""
+    snapshot = capture_native_project(project_path)
+    payload = _native_payload(snapshot, include_model=include_model)
+    result = invoke_native("project_model", payload, query=query, kind=kind)
+    snapshot.verify_current()
+    result = _validate_result(result, snapshot, query=query, include_model=include_model)
+    result["name"] = snapshot.name
+    result["type"] = snapshot.project_type
+    result["root"] = str(snapshot.root)
+    result["content_hash"] = snapshot.content_hash
+    result["snapshot_hash"] = snapshot.snapshot_hash
+    if isinstance(result.get("summary"), dict):
+        result["summary"]["files"] = sorted(snapshot.files)
+    return result
+
+
+ScopedKind = Literal[
+    "fb_instance", "local_read", "local_write", "local_inout", "local_reference",
+    "global_read", "global_write", "global_inout",
+]
+
+
+@dataclass(frozen=True)
+class NativeScopedSite:
+    path: str
+    line: int
+    column: int
+    name: str
+    kind: ScopedKind
+    target: str | None = None
+
+
+@dataclass(frozen=True)
+class NativeCallEvidence:
+    """Qualified ST calls and scoped variables tied to one immutable snapshot."""
+
+    snapshot: NativeProjectSnapshot | None
+    sites: frozenset[tuple[str, int, int, str]]
+    status: str
+    scoped: tuple[NativeScopedSite, ...] = ()
+
+    def verify_current(self) -> None:
+        if self.snapshot is not None:
+            self.snapshot.verify_current()
+
+
+@dataclass(frozen=True)
+class _BodyCoordinates:
+    lines: list[str]
+    line_starts: list[int]
+    body: str
+    body_start: int
+    body_lines: list[int]
+
+
+def _line_starts(text: str) -> list[int]:
+    return [0, *(index + 1 for index, char in enumerate(text) if char == "\n")]
+
+
+def _body_coordinates(snapshot: NativeProjectSnapshot, path: str) -> _BodyCoordinates:
+    raw = snapshot.files.get(path)
+    source_path = Path(path)
+    if raw is None or len(source_path.parts) < 3 or source_path.suffix.lower() != ".st":
+        raise ToolError("Invalid native reference source identity")
+    kind = _FOLDERS.get(source_path.parts[1])
+    if kind is None:
+        raise ToolError("Invalid native reference source kind")
+    content = raw.decode("utf-8")
+    envelope = split_source(content, kind, source_path.stem, "st")
+    body = envelope.body.strip("\r\n")
+    leading = len(envelope.body) - len(envelope.body.lstrip("\r\n"))
+    start = len(envelope.documentation + envelope.header + envelope.declarations) + leading
+    return _BodyCoordinates(content.split("\n"), _line_starts(content), body, start, _line_starts(body))
+
+
+def _body_call_position(
+    coordinates: _BodyCoordinates, path: str, line: int, column: int, name: str
+) -> tuple[str, int, int, str]:
+    """Translate a native persisted-file UTF-16 position to an exact body token."""
+    if not 1 <= line <= len(coordinates.lines) or column < 1:
+        raise ToolError("Invalid native reference source position")
+    encoded = coordinates.lines[line - 1].encode("utf-16-le")
+    if (column - 1) * 2 >= len(encoded):
+        raise ToolError("Invalid native reference source column")
+    prefix = encoded[:(column - 1) * 2].decode("utf-16-le")
+    relative = coordinates.line_starts[line - 1] + len(prefix) - coordinates.body_start
+    body = coordinates.body
+    end = relative + len(name)
+    if relative < 0 or body[relative:end].casefold() != name.casefold():
+        raise ToolError("Native reference position does not identify the persisted body token")
+    if ((relative and (body[relative - 1].isalnum() or body[relative - 1] == "_"))
+            or (end < len(body) and (body[end].isalnum() or body[end] == "_"))):
+        raise ToolError("Native reference position does not identify a whole identifier")
+    body_line = bisect_right(coordinates.body_lines, relative)
+    return path, body_line, relative - coordinates.body_lines[body_line - 1] + 1, name.casefold()
+
+
+def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
+    """Read-only scoped reference analyzer; failures are incomplete evidence, never absence."""
+    try:
+        snapshot = capture_native_project(project_path)
+        payload = _native_payload(snapshot, include_model=False)
+        result = invoke_native("call_bindings", payload)
+        snapshot.verify_current()
+        if not isinstance(result, dict) or result.get("status") not in {
+            "analyzed", "analysis_errors", "unsupported",
+        } or not isinstance(result.get("reason"), str) or not isinstance(result.get("bindings"), list):
+            raise ToolError("Invalid native call binding projection")
+        if result["status"] != "analyzed":
+            if result["bindings"]:
+                raise ToolError("Incomplete native analysis returned call bindings")
+            return NativeCallEvidence(None, frozenset(), result["status"] + ": " + result["reason"])
+        sites: set[tuple[str, int, int, str]] = set()
+        scoped: set[NativeScopedSite] = set()
+        coordinates: dict[str, _BodyCoordinates] = {}
+        global_kinds = {"global_read", "global_write", "global_inout"}
+        for binding in result["bindings"]:
+            if not isinstance(binding, dict) or not isinstance(binding.get("name"), str):
+                raise ToolError("Invalid native call binding")
+            location = binding.get("location")
+            if not isinstance(location, dict) or not isinstance(location.get("path"), str) or (
+                type(location.get("line")) is not int or type(location.get("column")) is not int
+            ):
+                raise ToolError("Invalid native call binding location")
+            path = location["path"]
+            name = binding["name"]
+            kind = binding.get("kind")
+            if not name or not (name.isidentifier() or (
+                kind in global_kinds and len(name.split(".")) == 2
+                and all(part.isidentifier() for part in name.split("."))
+            )):
+                raise ToolError("Invalid native reference identifier")
+            if path not in coordinates:
+                coordinates[path] = _body_coordinates(snapshot, path)
+            position = _body_call_position(
+                coordinates[path], path, location["line"], location["column"], name,
+            )
+            if kind == "function":
+                sites.add(position)
+                continue
+            if kind not in {
+                "fb_instance", "local_read", "local_write", "local_inout", "local_reference",
+                *global_kinds,
+            }:
+                raise ToolError("Invalid native scoped reference kind")
+            target_name = None
+            if kind == "fb_instance":
+                target = binding.get("target")
+                if not isinstance(target, dict) or not isinstance(target.get("name"), str) or (
+                    not isinstance(target.get("path"), str)
+                ):
+                    raise ToolError("Invalid native FB instance target")
+                target_path = Path(target["path"])
+                if (target["path"] not in snapshot.files or len(target_path.parts) < 3
+                        or target_path.parts[:2] != ("pous", "function-blocks")
+                        or target_path.stem != target["name"] or target_path.suffix.lower() != ".st"):
+                    raise ToolError("Invalid native FB declaration identity")
+                target_name = target["name"]
+            scoped.add(NativeScopedSite(
+                path, position[1], position[2], name, cast(ScopedKind, kind), target_name,
+            ))
+        ordered = tuple(sorted(
+            scoped, key=lambda x: (x.path, x.line, x.column, x.kind, x.name, x.target or ""),
+        ))
+        return NativeCallEvidence(snapshot, frozenset(sites), "analyzed: " + result["reason"], ordered)
+    except (ToolError, UnicodeError):
+        return NativeCallEvidence(
+            None, frozenset(), "incomplete: native call projection could not be verified",
+        )

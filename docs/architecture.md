@@ -4,7 +4,9 @@
 
 D4 uses a native-first integration boundary: the official CLI for supported
 operations and a private Node bridge calling the original pinned OpenPLC
-variable and datatype parsers for source inspection. See
+variable and datatype parsers and project parser/store for source inspection.
+The private native project service captures a bounded, verified snapshot and
+can return detailed native engineering data for domain projections. See
 [native-first architecture and audit](native-first.md). Python retains
 MCP schemas, containment, revision checks and transaction recovery.
 
@@ -138,7 +140,7 @@ Responsible for engineering symbol discovery across elementary types, project da
 
 ### `openplc/references.py`
 
-Responsible for conservative reference/dependency/symbol-name navigation. It reuses `lexical.py` for comment/string-aware scanning and `graphical.py` for LD/FBD sites. ST/IL use sites are classified from statement-level assignment analysis against blanked body text; graphical sites use native node kinds (contact/coil/input-variable/output-variable/in-out/block). GVL members are resolved through the same symbol index as `list_symbols` (`Plant.SharedFlag` qualified identities). Completeness is always reported honestly as partial for non-type-checked analysis. Python/C++ sites remain unsupported and never become proven dependency edges.
+Responsible for conservative reference/dependency/symbol-name navigation. It reuses `lexical.py` for comment/string-aware scanning and `graphical.py` for LD/FBD sites. ST/IL use sites are classified from statement-level assignment analysis against blanked body text; graphical sites use native node kinds (contact/coil/input-variable/output-variable/in-out/block). GVL members are resolved through the same symbol index as `list_symbols` (`Plant.SharedFlag` qualified identities). A private scoped STruC++ analyzer over a verified native byte snapshot confirms direct project-function calls in self-contained ST Programs/Functions/simple FB bodies using AST identity and native scope lookup. Persisted UTF-16 positions are checked against exact body tokens. Native scope lookup also identifies direct local FB instances and their project-defined type and bare local variables in qualified ST access roles. Reuse the pinned compiler's argument binder for actual input/output/in-out direction on those qualified calls. Instance call coordinates name the instance token; declaration replacement remains a separate proof. Native schema-to-build IR/configuration and GVL backing type generation provide limited scalar global/member proof through the compiler's validated VAR_EXTERNAL model. Generated analysis declarations do not alter the project, and line insertions are mapped back to persisted coordinates. Other plausible body sites are unresolved candidates, not unique binding proof. Structural declaration/task edges retain their stored relation semantics. Completeness remains partial. Python/C++ sites remain unsupported and are excluded from dependency edges.
 
 ### `openplc/graphical.py`
 

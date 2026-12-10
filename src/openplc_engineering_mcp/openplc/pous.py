@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
@@ -15,7 +16,13 @@ from openplc_engineering_mcp.openplc.compiler import invalidate_diagnostics, pro
 from openplc_engineering_mcp.openplc.graphical import DomainGraph, POUEnvelope, parse_pou_envelope
 from openplc_engineering_mcp.openplc.lexical import blank_trivia
 from openplc_engineering_mcp.openplc.pou_source import build_graph_body, edit_source, split_source
-from openplc_engineering_mcp.openplc.project import is_contained, list_source_files, load_project
+from openplc_engineering_mcp.openplc.project import (
+    POU_DIRECTORIES,
+    POU_LANGUAGES,
+    is_contained,
+    list_source_files,
+    load_project,
+)
 from openplc_engineering_mcp.openplc.recovery import require_recovered
 from openplc_engineering_mcp.openplc.workspace import authorize_pou_project
 
@@ -23,13 +30,18 @@ PouType = Literal["program", "function-block", "function"]
 BodyKind = Literal["textual", "hybrid", "graphical"]
 
 
-class PouInfo(TypedDict):
-    """The public identity of one POU recognized by the current project layout."""
+class PouIdentity(TypedDict):
+    """Physical identity of one recognized current-format POU source."""
 
     name: str
     type: PouType
     language: str
     path: str
+
+
+class PouInfo(PouIdentity):
+    """The public identity of one POU recognized by the current project layout."""
+
     body_kind: BodyKind
     documentation: str | None
     return_type: str | None
@@ -53,19 +65,8 @@ class UpdatePouResult(TypedDict):
     content_hash: str
 
 
-_POU_DIRECTORIES: tuple[tuple[PouType, str], ...] = (
-    ("function", "pous/functions"),
-    ("function-block", "pous/function-blocks"),
-    ("program", "pous/programs"),
-)
-_POU_LANGUAGES = {
-    ".st": "st",
-    ".il": "il",
-    ".ld": "ld",
-    ".fbd": "fbd",
-    ".py": "python",
-    ".cpp": "cpp",
-}
+_POU_DIRECTORIES = POU_DIRECTORIES
+_POU_LANGUAGES = POU_LANGUAGES
 _POU_DECLARATION_KEYWORDS: dict[PouType, str] = {
     "program": "PROGRAM",
     "function-block": "FUNCTION_BLOCK",
@@ -124,46 +125,68 @@ def _read_source(root: Path, pou_name: str, relative_path: str) -> tuple[bytes, 
     return raw, content
 
 
-def _list_pous(root: Path) -> list[PouInfo]:
-    """List POUs recognized by the current OpenPLC Editor project layout."""
-    by_name: dict[str, PouInfo] = {}
-
+def _source_identities(root: Path) -> Iterator[PouIdentity]:
+    """Enumerate physical sources without reading or parsing their contents."""
     for pou_type, relative_dir in _POU_DIRECTORIES:
         for path in list_source_files(root, relative_dir, set(_POU_LANGUAGES)):
-            if not is_contained(root, path):
-                continue
-            suffix = path.suffix.lower()
-            language = _POU_LANGUAGES[suffix]
-            relative = path.relative_to(root).as_posix()
-            name = path.stem
-            try:
-                _raw, content = _read_source(root, name, relative)
-                envelope = _safe_envelope(content, pou_type, name, language)
-            except ToolError:
-                envelope = {
-                    "documentation": None,
-                    "return_type": None,
-                    "body_kind": _body_kind(language),
-                    "body_text": None,
-                    "graph": None,
-                    "analysis_completeness": "unsupported",
-                    "analysis_limitations": ["POU source could not be parsed for structured inspection."],
+            if is_contained(root, path):
+                yield {
+                    "name": path.stem,
+                    "type": pou_type,
+                    "language": _POU_LANGUAGES[path.suffix.lower()],
+                    "path": path.relative_to(root).as_posix(),
                 }
-            info: PouInfo = {
-                "name": name,
-                "type": pou_type,
-                "language": language,
-                "path": relative,
-                "body_kind": envelope["body_kind"],
-                "documentation": envelope["documentation"],
-                "return_type": envelope["return_type"],
-                "analysis_completeness": envelope["analysis_completeness"],
-                "analysis_limitations": list(envelope["analysis_limitations"]),
-            }
-            if info["name"] not in by_name:
-                by_name[info["name"]] = info
 
+
+def _discover_pous(root: Path) -> list[PouIdentity]:
+    by_name: dict[str, PouIdentity] = {}
+    for identity in _source_identities(root):
+        by_name.setdefault(identity["name"], identity)
     return sorted(by_name.values(), key=lambda pou: (pou["type"], pou["name"], pou["path"]))
+
+
+def list_pou_identities(project_path: str) -> list[PouIdentity]:
+    """Private physical projection for navigation and targeted source selection."""
+    root, _, _ = load_project(project_path)
+    return _discover_pous(root)
+
+
+def _unsupported_info(pou: PouIdentity, limitations: list[str]) -> PouInfo:
+    return {
+        **pou,
+        "body_kind": _body_kind(pou["language"]),
+        "documentation": None,
+        "return_type": None,
+        "analysis_completeness": "unsupported",
+        "analysis_limitations": limitations,
+    }
+
+
+def _project_info(pou: PouIdentity, envelope: POUEnvelope) -> PouInfo:
+    return {
+        **pou,
+        "body_kind": envelope["body_kind"],
+        "documentation": envelope["documentation"],
+        "return_type": envelope["return_type"],
+        "analysis_completeness": envelope["analysis_completeness"],
+        "analysis_limitations": list(envelope["analysis_limitations"]),
+    }
+
+
+def _list_pous(root: Path) -> list[PouInfo]:
+    """Inspect only the selected recognized sources, retaining repair visibility."""
+    result: list[PouInfo] = []
+    for pou in _discover_pous(root):
+        try:
+            _, content = _read_source(root, pou["name"], pou["path"])
+        except ToolError:
+            result.append(
+                _unsupported_info(pou, ["POU source could not be parsed for structured inspection."])
+            )
+            continue
+        envelope = _safe_envelope(content, pou["type"], pou["name"], pou["language"])
+        result.append(_project_info(pou, envelope))
+    return result
 
 
 def list_pous(project_path: str) -> list[PouInfo]:
@@ -172,34 +195,24 @@ def list_pous(project_path: str) -> list[PouInfo]:
     return _list_pous(root)
 
 
-def read_pou(project_path: str, pou_name: str) -> PouContent:
-    """Read a current-format POU by name with structured inspection fields.
-
-    Returns the exact persisted bytes in ``content`` plus an exact-byte
-    ``content_hash``, and a structured body/interface view. Inspection never
-    mutates the project files.
-    """
+def read_pou_source(project_path: str, pou_name: str) -> tuple[PouIdentity, bytes, str]:
+    """Select one physical source and read its bytes once, independent of other POUs."""
     if not pou_name.strip():
         raise ToolError("pou_name must not be empty")
-
     root, _, _ = load_project(project_path)
-    pou = next((item for item in _list_pous(root) if item["name"] == pou_name), None)
+    pou = next((item for item in _discover_pous(root) if item["name"] == pou_name), None)
     if pou is None:
         raise ToolError(f'POU not found: "{pou_name}"')
-
     raw, content = _read_source(root, pou_name, pou["path"])
-    envelope = _safe_envelope(content, pou["type"], pou["name"], pou["language"])
+    return pou, raw, content
 
+
+def read_pou(project_path: str, pou_name: str) -> PouContent:
+    """Return exact bytes and structured fields from one source revision."""
+    pou, raw, content = read_pou_source(project_path, pou_name)
+    envelope = _safe_envelope(content, pou["type"], pou["name"], pou["language"])
     return {
-        "name": pou["name"],
-        "type": pou["type"],
-        "language": pou["language"],
-        "path": pou["path"],
-        "body_kind": envelope["body_kind"],
-        "documentation": envelope["documentation"],
-        "return_type": envelope["return_type"],
-        "analysis_completeness": envelope["analysis_completeness"],
-        "analysis_limitations": list(envelope["analysis_limitations"]),
+        **_project_info(pou, envelope),
         "content": content,
         "content_hash": _content_hash(raw),
         "body_text": envelope["body_text"],
@@ -208,27 +221,12 @@ def read_pou(project_path: str, pou_name: str) -> PouContent:
 
 
 def _find_pou_matches(root: Path, pou_name: str) -> list[PouInfo]:
-    """Find every recognized current-format POU source whose stem matches the name."""
-    matches: list[PouInfo] = []
-    for pou_type, relative_dir in _POU_DIRECTORIES:
-        for path in list_source_files(root, relative_dir, set(_POU_LANGUAGES)):
-            if path.stem.casefold() != pou_name.casefold() or not is_contained(root, path):
-                continue
-            language = _POU_LANGUAGES[path.suffix.lower()]
-            matches.append(
-                {
-                    "name": path.stem,
-                    "type": pou_type,
-                    "language": language,
-                    "path": path.relative_to(root).as_posix(),
-                    "body_kind": _body_kind(language),
-                    "documentation": None,
-                    "return_type": None,
-                    "analysis_completeness": "unsupported",
-                    "analysis_limitations": [],
-                }
-            )
-    return matches
+    """Retain every case-insensitive match for write-side ambiguity checks."""
+    return [
+        _unsupported_info(pou, [])
+        for pou in _source_identities(root)
+        if pou["name"].casefold() == pou_name.casefold()
+    ]
 
 
 def _validate_st_envelope(content: str, pou_type: PouType, pou_name: str) -> None:

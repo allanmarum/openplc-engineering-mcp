@@ -268,7 +268,14 @@ def reference_changes(
     physical = {path for path in snapshot if path.startswith("pous/")}
     if physical != set(by_path) or len({pou["name"].casefold() for pou in pous}) != len(pous):
         raise _block("pous/", "duplicate, legacy or unreadable POU identities")
-    discovered = find_references(str(root), old_name, direction="incoming", pou_name=old_name)
+    # Indirect FB call sites identify instance tokens, not type tokens. For
+    # rename only, retain the existing exact-span proof over ALL declarations
+    # and body occurrences; never replace an instance name as a type name.
+    # Deletion still receives the full navigation result and refuses references.
+    discovered = find_references(
+        str(root), old_name, direction="incoming", pou_name=old_name,
+        _include_instance_calls=not (target["type"] == "function-block" and new_name is not None),
+    )
     if discovered["target"]["resolution"] != "resolved" or discovered["target"]["candidates"] != "pou":
         raise _block(target["path"], "target identity is ambiguous")
     by_caller: dict[str, list[ReferenceSite]] = {}

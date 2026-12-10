@@ -61,7 +61,7 @@ All fields are present. POUs are grouped names from `list_pous`, including its g
 
 `files` is exactly the sorted, deduplicated recognized artifact inventory from `get_project_structure`, without its resolved root path. The distinction is intentional: `get_project_overview` answers what engineering elements exist for subsequent navigation, whereas `get_project_structure` inventories their recognized physical representation. Neither is a complete project/schema representation or a generic filesystem browser.
 
-The operation composes existing domain readers and propagates their `ToolError` failures; malformed inspected data fails the call rather than yielding a partial overview. It returns no POU source, variable declarations, data-type definitions, complete mappings, diagnostics, or arbitrary file content. Readers may parse detailed data internally to produce these summaries. Reads are sequential, not an atomic project snapshot.
+The operation composes existing domain readers and propagates their `ToolError` failures; malformed inspected data fails the call rather than yielding a partial overview. It returns no POU source, variable declarations, data-type definitions, complete mappings, diagnostics, or arbitrary file content. The shallow overview discovers POU identities without parsing POU bodies; the other readers may parse detailed data internally. Reads are sequential, not an atomic project snapshot.
 
 The agent can use POU names with `read_pou` and `list_variables`, then request `list_datatypes`, `list_global_variables`, `get_execution_configuration`, or `get_io_configuration` for relevant details. Subsequent `update_pou` and `compile_project` calls remain explicit agent decisions. The overview performs no writes or compilation and keeps no active project or cache.
 
@@ -102,7 +102,7 @@ Returns the current-format Programs, Function Blocks, and Functions discovered f
 - `analysis_completeness` — `complete`, `partial`, or `unsupported`;
 - `analysis_limitations` — structured-inspection limitations for this POU.
 
-Historical JSON-only POUs are not supported. See [`openplc-projects.md`](openplc-projects.md) for language mapping and discovery behavior.
+Historical JSON-only POUs are not supported. Physical identities remain visible even if structured inspection fails. Header and documentation projection uses the pinned native parser on losslessly isolated source segments. See [`openplc-projects.md`](openplc-projects.md) for language mapping and discovery behavior.
 
 ## `get_supported_languages`
 
@@ -208,7 +208,7 @@ For a `Cyclic` Task, `interval` preserves the stored IEC `TIME` string exactly. 
 
 Each Program Instance contains its name, Task reference, and Program reference exactly as stored. The MCP does not independently validate those references or evaluate IEC time literals.
 
-A project with no execution configuration returns empty lists. Malformed current-format Task or Program Instance structures are MCP tool errors. The historical `data.configurations` representation is unsupported.
+Task and Program Instance objects are validated using the pinned native schemas, with the public integer priority requirement. A project with no execution configuration returns empty lists. Malformed current-format Task or Program Instance structures are MCP tool errors. The historical `data.configurations` representation is unsupported.
 
 This tool reports the configured project model, not live runtime execution state.
 
@@ -240,7 +240,7 @@ Returns the currently selected device board and only that board's current-format
 }
 ```
 
-The authoritative current-format sources are `devices/configuration.json` for `deviceBoard` and the per-board object in `devices/pin-mapping.json` for `DevicePin` mappings. Mapping entries for inactive boards are editor state and are not returned.
+The authoritative current-format sources are `devices/configuration.json` for `deviceBoard` and the per-board object in `devices/pin-mapping.json` for `DevicePin` mappings. The pinned native board and pin schemas validate stored values, including inactive mappings. Inactive board entries are not returned.
 
 Each I/O point contains only:
 
@@ -278,7 +278,7 @@ Returns one current-format POU source with:
 - `analysis_completeness` — `complete`, `partial`, or `unsupported`;
 - `analysis_limitations` — explicit limits of structured inspection for this POU.
 
-The caller identifies the POU by name rather than by filesystem path. An empty `pou_name`, an unknown POU name, or an unreadable source file is exposed as an MCP tool error. Inspection performs no modification of POU content.
+The caller identifies the POU by name rather than by filesystem path. Only the selected POU source is read; unrelated POU bodies are not parsed. An empty `pou_name`, an unknown POU name, or an unreadable source file is exposed as an MCP tool error. Inspection performs no modification of POU content.
 
 The `content` and `content_hash` are derived from the same exact persisted bytes with no newline normalization, so the pair always describes one consistent version. The hash is the optimistic-concurrency token required by [`update_pou`](#update_pou). Unknown upstream fields inside graphical JSON remain preserved in `content` and are never rewritten during inspection.
 
@@ -290,7 +290,7 @@ D4 draft; not yet fully qualified. Required: `project_path`, `pou_name`, `pou_ty
 
 ST and IL support all three kinds; Python and C++ support Function Blocks only. LD/FBD accept empty native bodies or a domain graph_spec; arbitrary raw graph JSON is rejected. Complete graphical authoring and lifecycle remain partial. See [graph-spec format](native-first.md#domain-graph-authoring). Use `read_pou` and `list_pous` for read-back. The result is `{"name":"Demo","content_hash":"sha256:..."}`.
 
-The project must be inside `OPENPLC_MCP_WORKSPACE_ROOTS`. The server operator must configure `OPENPLC_MCP_LIBRARY_ROOTS` (absolute directories separated by the OS path separator) to the complete installed Editor library pool, including bundled archives and the user library directory. Name creation fails closed when the pool is missing, malformed, or missing an active library. Names collide case-insensitively across recognized artifacts, HMI, communication devices and EtherCAT slaves, derived types and `.stlib` symbols. The configured pool is rechecked before publishing. The operation rejects symlinks in the scanned engineering tree, stages and flushes the source, rechecks the inspected bytes, and publishes with a no-clobber hard link. No task assignment or compilation is implicit. This is not a cross-process transaction or full native namespace proof.
+The project must be inside `OPENPLC_MCP_WORKSPACE_ROOTS`. The server operator must configure `OPENPLC_MCP_LIBRARY_ROOTS` (absolute directories separated by the OS path separator) to the complete installed Editor library pool, including bundled archives and the user library directory. Name creation fails closed when the native archive pool is missing, malformed, or lacks a unique matching active library. The native collision rule also reserves the generated backing type of a named global variable list. Names collide case-insensitively across recognized artifacts, HMI, communication devices and EtherCAT slaves, derived types and `.stlib` symbols. The configured pool is rechecked before publishing. The operation rejects symlinks in the scanned engineering tree, stages and flushes the source, rechecks the inspected bytes, and publishes with a no-clobber hard link. No task assignment or compilation is implicit. This is not a cross-process transaction or full native namespace proof.
 
 ## `update_pou`
 
@@ -356,7 +356,7 @@ Supported variable classes are:
 
 The `type` field preserves the declared type as a domain-readable string such as `BOOL`, `TON`, or `ARRAY[0..9] OF INT`. Initial values remain declaration-level strings and are not evaluated. A declared `AT` binding is returned as `location`; absent location, initial value, or documentation is returned as `null`.
 
-A valid POU with no variable declarations returns an empty list. Empty or unknown POU names and malformed declarations that prevent reliable extraction are MCP tool errors. Historical JSON POU variable representations are not supported.
+Only the selected POU source and its declaration section are read and parsed; body compilation errors do not prevent declaration inspection. A valid POU with no variable declarations returns an empty list. Empty or unknown POU names and malformed declarations that prevent reliable extraction are MCP tool errors. Historical JSON POU variable representations are not supported.
 
 ## `list_global_variables`
 
@@ -381,7 +381,7 @@ Returns the project's resource-level global variables stored under `data.configu
 
 The tool intentionally does not scan POUs for `VAR_GLOBAL` declarations and does not include named global variable lists (`globalVariableLists` / GVLs). Use [`list_symbols`](#list_symbols) for GVL discovery.
 
-A project with no execution configuration or no `globalVariables` returns an empty list. Structurally malformed current-format data is raised as an MCP tool error. Historical configuration and alternate variable representations are unsupported.
+A project with no execution configuration or no `globalVariables` returns an empty list. The pinned native resource-variable schema validates each stored declaration; optional display fields are normalized for the existing MCP output. Structurally malformed current-format data is raised as an MCP tool error. Historical configuration and alternate variable representations are unsupported.
 
 ## `list_symbols`
 
@@ -406,10 +406,10 @@ Supported `kinds`:
 | `task` | Execution Tasks |
 | `program_instance` | Execution Program Instances |
 | `io_alias` | Active-board I/O aliases |
-| `communication_object` | Servers and remote devices (incl. OPC-UA node bindings when present) |
+| `communication_object` | Native server and remote-device models from canonical split JSON files (including OPC-UA node bindings and Modbus I/O points when present); existing embedded collections only when split files are absent |
 | `pou` | Current-format POUs |
 
-Built-in names use the pinned IEC registry and editor keyword table. Built-in callable entries include `detail.signatures` from native bundled `.stlib` archives and pin resolvers; keyword-only entries may have an empty signature list. Optional library references expose native callable signatures in `detail.pous` when a unique installed archive matches the declared name/version. Otherwise `detail.signatures` reports the explicit unconfigured, missing/ambiguous or unavailable status.
+Built-in names use the pinned IEC registry and editor keyword table. Built-in callable entries include `detail.signatures` from native bundled `.stlib` archives and pin resolvers; keyword-only entries may have an empty signature list. Optional library references expose native callable signatures in `detail.pous` when a unique installed archive matches the declared name/version. Otherwise `detail.signatures` reports the explicit unconfigured, missing/ambiguous or unavailable status. If an exact-version archive is unique but several installed versions share its name, its available signature metadata includes a reason identifying the ambiguous active name. The scoped native opt-in selector does not imply compiler availability or unique symbol binding.
 
 Unknown `kinds` values are tool errors. Result `completeness` is `partial` because optional library member signatures and dynamic host-language symbols remain partial.
 
@@ -418,8 +418,8 @@ Unknown `kinds` values are tool errors. Result `completeness` is `partial` becau
 Input:
 
 - `project_path: str`;
-- `symbol_name: str` — simple or dotted qualified name (for example `Plant.SharedFlag`);
-- `symbol_kind: str | None` — optional disambiguator when names collide;
+- `symbol_name: str` — simple or dotted qualified name (for example `Plant.SharedFlag` or `Main.Count`);
+- `symbol_kind: str | None` — optional disambiguator when names collide; use `local_variable` for an explicit `POU.Variable` identity;
 - `direction: str` — `incoming` (default), `outgoing`, or `both`;
 - `pou_name: str | None` — required for `outgoing`/`both`;
 - `native_evidence: bool = false` — optionally add independent whole-project native evidence.
@@ -444,7 +444,13 @@ Coordinates: `line` and `column` are **1-based against `read_pou().body_text`** 
 
 Analysis is comment- and string-aware for textual bodies and walks native LD/FBD domain graphs for graphical bodies. IEC identifier matching is case-insensitive. ST/IL assignment analysis distinguishes reads, writes, calls, named parameter associations, and multiline statements conservatively. LD contacts are reads; coils and FBD output/in-out variable nodes are writes; FBD input-variable nodes are reads; connector/continuation labels are not treated as engineering symbols. Ambiguous project names require `symbol_kind` for a resolved target. Local shadowing, unrelated qualified member names, unqualified access to GVL members, and identifier occurrences without a matching engineering role remain unresolved. Graphical variable bindings apply the same scope and identity checks as textual bindings. Python/C++ dynamic references are `unsupported`/`unresolved`, never proven complete. Unreadable or malformed POUs are listed in `limitations` rather than omitted silently.
 
-When requested, `native_evidence` contains native Editor search candidates, data-type/GVL impact and STruC++ analysis for self-contained ST sources. Native AST locations are 1-based in persisted files (not body-relative). This evidence is independently scoped to the entire native snapshot and does not change conservative reference or mutation proof semantics. Analysis errors suppress AST references; unsupported configurations are explicit. See [native model inspection](native-first.md#native-model-inspection).
+By default, a separate scoped STruC++ projection confirms direct calls to unique project-defined Functions from ST Programs, Functions and simple Function Block bodies in an error-free ST source set with supported configuration context. It uses native AST and symbol tables, checks declaration identity and local scope, and maps persisted UTF-16 source positions to exact body-relative coordinates. Other plausible body matches retain their relation kind but use `resolution: unresolved` with a `Candidate:` note; ambiguous and unsupported sites keep their explicit statuses. `Confirmed:` notes identify qualified native call sites. Missing, malformed, mixed-language or unsupported externally configured source sets do not establish absence. Structural declaration and task relations are not compiler-availability claims. Static function rename still requires the separate exact-byte/revision and all-occurrence guards; an unqualified call is refused.
+
+An explicit `POU.Variable` name scopes navigation to that POU's native declaration. Unqualified local names retain the project-symbol search behavior. A collision with a GVL-qualified identity is ambiguous unless disambiguated. Direct local FB instance calls now expose a resolved relationship to the project FB type, even when the type name does not occur in the body. The coordinates refer to the **instance token**, not an editable type token. Function Block rename keeps the independent exact declaration/token/revision proof; deletion refuses referenced FBs. Scoped simple variables in ST assignments and control conditions use the native AST and scope to confirm access roles. For qualified direct project functions and bare FB instance calls, STruC++'s pinned argument binder supplies positional/named formal direction: inputs read, explicit outputs write, and a bare `VAR_IN_OUT` actual produces both read and write sites at the same coordinate (potential access, not runtime execution). Formal labels are not local-variable reads or writes. Unqualified call arguments, complex access chains, arrays, references/pointers, inherited or method calls, program instances, library FBs and unsupported/malformed projects remain partial; no absence inference is permitted.
+
+For ST-only projects with simple scalar resource globals and nonempty scalar GVLs, the private scoped analyzer reuses the Editor's native schema-to-build IR, GVL backing type and configuration emitters. Native generated externals are inserted only into the analysis buffer at verified persisted line boundaries. A resource-global access must bind through an exact native `VAR_EXTERNAL` declaration in a Program or Function Block and a unique configuration global; a GVL access must identify a unique generated backing struct/member and qualified external. The generated project model must validate the external. Simple contiguous `List.Member` positions map back to the stored body (other spacing is not promoted in this increment), and native confirmed read/write roles are shared with dependency navigation. The generated context is bounded to 1 MiB. Unsupported configuration shapes, complex initializers/locations, ambiguous roots, optional libraries and other external engineering contexts remain partial; the analyzer does not claim full build reconstruction or runtime I/O binding.
+
+When requested, `native_evidence` contains native Editor search candidates, data-type/GVL impact and STruC++ analysis for self-contained ST sources. Native AST locations are 1-based in persisted files (not body-relative). This evidence is independently scoped to the entire native snapshot; AST name matches and type annotations are not binding proof. Analysis errors suppress AST references; unsupported configurations are explicit. See [native model inspection](native-first.md#native-model-inspection).
 
 ## `get_dependencies`
 
@@ -455,7 +461,7 @@ Input:
 
 Returns `root`, outbound `dependencies`, inbound `reverse_dependencies`, `completeness` (`partial`), and `limitations`. Each edge carries `source`, `target`, `kind`, and a `site` in the same shape as `find_references`.
 
-Outbound and reverse edges use the same resolution rules: only proven project-symbol relationships (calls, FB instances, type references, global/GVL reads/writes, task program bindings) are reported. Python and C++ lexical occurrences are never promoted to proven dependencies in either direction. Reverse edges for a POU use the same body and IEC declaration analysis as outbound edges and require `call` / `instantiate` / `type` / `task_program` kinds. A same-named local variable or an ordinary identifier read is not a proven callable dependency. Structural declarations can establish a type dependency independently of the body language. Task/Program Instance bindings appear as `task_program` edges. Library internals are not expanded.
+Outbound and reverse edges use the same resolution rules. Qualified direct function and FB instance calls, native global/GVL accesses, and structural type/task relations use `resolved`; plausible body relationships that lack native binding proof remain navigable as `unresolved` candidates. An empty partial result is not proof of absence. Python and C++ lexical occurrences are never promoted to proven dependencies in either direction. Reverse edges for a POU use the same body and IEC declaration analysis as outbound edges and require `call` / `instantiate` / `type` / `task_program` kinds. A same-named local variable or an ordinary identifier read is not a proven callable dependency. Structural declarations can establish a type dependency independently of the body language. Task/Program Instance bindings appear as `task_program` edges. Library internals are not expanded.
 
 ## `search_symbols`
 

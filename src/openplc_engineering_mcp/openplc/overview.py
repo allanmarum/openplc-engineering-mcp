@@ -7,7 +7,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from openplc_engineering_mcp.openplc.datatypes import list_datatypes
 from openplc_engineering_mcp.openplc.execution import get_execution_configuration
 from openplc_engineering_mcp.openplc.io import get_io_configuration
-from openplc_engineering_mcp.openplc.pous import list_pous
+from openplc_engineering_mcp.openplc.pous import list_pou_identities
 from openplc_engineering_mcp.openplc.project import ProjectType, get_project_structure
 from openplc_engineering_mcp.openplc.variables import list_global_variables
 
@@ -49,7 +49,8 @@ def get_project_overview(project_path: str, native_model: bool = False) -> Proje
             raise ToolError("Native project model is incomplete: " + "; ".join(result["warnings"]))
         return cast(ProjectOverview, result["summary"])
     structure = get_project_structure(project_path)
-    pous = list_pous(project_path)
+    # Navigation needs physical identities, not body parsing or graph projection.
+    pous = list_pou_identities(project_path)
     datatypes = list_datatypes(project_path)
     globals_ = list_global_variables(project_path)
     execution = get_execution_configuration(project_path)

@@ -454,13 +454,16 @@ def test_update_creates_no_backup_or_temporary_files(tmp_path: Path) -> None:
 def test_update_does_not_trigger_compilation(tmp_path: Path, monkeypatch) -> None:
     """update_pou() persists without spawning compilation subprocesses."""
     project = make_update_project(tmp_path / "project")
+    # Reading the exact revision may invoke native header inspection. Only
+    # prohibit subprocesses during the complete ST replacement itself.
+    expected_hash = current_hash(project, "MAIN")
 
     def forbidden_popen(*args, **kwargs):
         raise AssertionError("update_pou must not compile the project")
 
     monkeypatch.setattr("openplc_engineering_mcp.openplc.cli.subprocess.Popen", forbidden_popen)
 
-    update_pou(str(project), "MAIN", "PROGRAM MAIN\nEND_PROGRAM\n", current_hash(project, "MAIN"))
+    update_pou(str(project), "MAIN", "PROGRAM MAIN\nEND_PROGRAM\n", expected_hash)
 
     with pytest.raises(ToolError, match="No compilation diagnostics are available"):
         get_diagnostics(str(project))

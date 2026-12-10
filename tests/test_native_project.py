@@ -6,9 +6,17 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
+from openplc_engineering_mcp.openplc import native_project
+from openplc_engineering_mcp.openplc.datatypes import list_datatypes
+from openplc_engineering_mcp.openplc.execution import get_execution_configuration
+from openplc_engineering_mcp.openplc.io import get_io_configuration
+from openplc_engineering_mcp.openplc.native_catalog import inspect_library_references
+from openplc_engineering_mcp.openplc.native_project import capture_native_project, inspect_native_project
 from openplc_engineering_mcp.openplc.overview import get_project_overview
 from openplc_engineering_mcp.openplc.project import validate_project
-from openplc_engineering_mcp.openplc.references import find_references
+from openplc_engineering_mcp.openplc.references import find_references, get_dependencies
+from openplc_engineering_mcp.openplc.symbols import list_symbols
+from openplc_engineering_mcp.openplc.variables import list_global_variables, list_variables
 
 
 @pytest.fixture
@@ -50,6 +58,100 @@ def test_native_project_and_structural_reference_evidence(project: Path) -> None
     assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
 
 
+def test_native_project_model_projection_and_revision(project: Path) -> None:
+    first = inspect_native_project(str(project), include_model=True)
+    assert not first["warnings"]
+    model = first["model"]
+    assert model["pous"][0]["name"] == "main"
+    assert model["pous"][0]["interface"]["variables"][0]["name"] == "state"
+    assert model["dataTypes"][0]["name"] == "MotorState"
+    assert model["inspection"]["datatypes"] == list_datatypes(str(project))
+    assert model["inspection"]["pouInterfaces"] == [{
+        "name": "main", "kind": "program", "language": "st",
+        "variables": list_variables(str(project), "main"),
+    }]
+    assert model["resource"]["tasks"] == []
+    assert model["resource"]["instances"] == []
+    assert model["resource"]["globalVariables"] == []
+    assert model["globalVariableLists"] == []
+    assert model["libraries"] == []
+    assert model["inspection"]["libraries"] == inspect_library_references(
+        json.loads((project / "project.json").read_text())
+    )
+    assert model["servers"] == []
+    assert model["remoteDevices"] == []
+    assert isinstance(model["deviceConfiguration"], dict)
+    assert model["devicePinMapping"] == {}
+    assert first["root"] == str(project)
+    assert first["content_hash"] == validate_project(str(project))["content_hash"]
+    assert "model" not in inspect_native_project(str(project))
+    assert first["snapshot_hash"] == capture_native_project(str(project)).snapshot_hash
+
+    source = project / "pous/programs/main.st"
+    source.write_text(source.read_text().replace("state := Off", "state := On"))
+    second = inspect_native_project(str(project), include_model=True)
+    assert second["content_hash"] == first["content_hash"]
+    assert second["snapshot_hash"] != first["snapshot_hash"]
+    assert "state := On" in second["model"]["pous"][0]["body"]["value"]
+
+
+def test_native_snapshot_limits_metadata_before_parser(
+    project: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(native_project, "_LIMIT", 32)
+    with pytest.raises(ToolError, match="snapshot exceeds the size limit"):
+        capture_native_project(str(project))
+    with pytest.raises(ToolError, match="snapshot exceeds the size limit"):
+        validate_project(str(project), native_model=True)
+
+
+def test_native_snapshot_rejects_change_during_bridge(
+    project: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def changed(*args: object, **kwargs: object) -> dict[str, object]:
+        (project / "pous/programs/new.st").write_text("PROGRAM new\nEND_PROGRAM\n")
+        return {"warnings": [], "summary": {}}
+
+    monkeypatch.setattr(native_project, "invoke_native", changed)
+    with pytest.raises(ToolError, match="Project changed during native model inspection"):
+        inspect_native_project(str(project))
+
+
+@pytest.mark.parametrize("response", [
+    {},
+    {"warnings": [123]},
+    {"warnings": []},
+    {"warnings": [], "summary": {}, "model": {}},
+])
+def test_native_project_rejects_incomplete_bridge_response(
+    project: Path, monkeypatch: pytest.MonkeyPatch, response: dict[str, object],
+) -> None:
+    monkeypatch.setattr(native_project, "invoke_native", lambda *args, **kwargs: response)
+    with pytest.raises(ToolError, match="Invalid native|Incomplete native"):
+        inspect_native_project(str(project), include_model=True)
+
+
+def test_native_project_rejects_incomplete_summary(
+    project: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(native_project, "invoke_native", lambda *args, **kwargs: {
+        "warnings": [], "summary": {"name": "NativeProject", "type": "plc-project"},
+    })
+    with pytest.raises(ToolError, match="Invalid native project summary collection"):
+        inspect_native_project(str(project))
+
+
+def test_native_project_warnings_discard_projections(
+    project: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(native_project, "invoke_native", lambda *args, **kwargs: {
+        "warnings": ["incomplete native model"], "summary": {}, "model": {}, "evidence": {},
+    })
+    result = inspect_native_project(str(project), include_model=True, query="state")
+    assert result["warnings"] == ["incomplete native model"]
+    assert not ({"summary", "model", "evidence"} & result.keys())
+
+
 def test_native_project_rejects_duplicate_pous(project: Path) -> None:
     (project / "pous/programs/MAIN.st").write_text("PROGRAM MAIN\nEND_PROGRAM\n")
     with pytest.raises(ToolError, match="Duplicate POU identity"):
@@ -81,6 +183,16 @@ def test_native_st_semantics(project: Path) -> None:
     )
     result = find_references(str(project), "AddOne", native_evidence=True)
     assert "native_evidence" in result
+    sites = [site for site in result["references"] if site["pou_name"] == "main"]
+    assert [(site["kind"], site["resolution"], site["line"], site["column"]) for site in sites] == [
+        ("call", "resolved", 1, 10),
+    ]
+    assert any(note.startswith("Confirmed:") for note in sites[0]["notes"])
+    forward = get_dependencies(str(project), "main")
+    reverse = get_dependencies(str(project), "AddOne")
+    calls = [edge for edge in forward["dependencies"] if edge["target"] == "AddOne"]
+    assert calls == [edge for edge in reverse["reverse_dependencies"] if edge["source"] == "main"]
+    assert calls[0]["site"]["resolution"] == "resolved"
     semantic = result["native_evidence"]["semantic"]
     assert semantic["status"] == "analyzed", semantic
     calls = [ref for ref in semantic["references"] if ref["kind"] == "FunctionCallExpression"]
@@ -98,6 +210,98 @@ def test_native_st_semantics(project: Path) -> None:
     assert semantic["status"] == "analysis_errors"
     assert semantic["error_count"] > 0
     assert not semantic["references"]
+
+
+
+def test_native_configuration_projection_parity(project: Path) -> None:
+    metadata = json.loads((project / "project.json").read_text())
+    resource = metadata["data"]["configuration"]["resource"]
+    variable = {
+        "name": "Start", "type": {"definition": "base-type", "value": "BOOL"},
+        "location": "%IX0.0", "documentation": "Start signal", "initialValue": None,
+    }
+    resource["globalVariables"] = [variable]
+    resource["tasks"] = [
+        {"name": "Fast", "triggering": "Cyclic", "interval": "T#20ms", "priority": 0},
+        {"name": "Edge", "triggering": "Interrupt", "interval": "T#50ms", "priority": 1},
+    ]
+    resource["instances"] = [{"name": "Main", "task": "Fast", "program": "main"}]
+    metadata["data"]["globalVariableLists"] = [{
+        "name": "Plant", "variables": [{**variable, "name": "Enabled", "location": ""}],
+        "documentation": "Plant state",
+    }]
+    (project / "project.json").write_text(json.dumps(metadata))
+    (project / "devices/servers").mkdir(parents=True)
+    (project / "devices/remote").mkdir()
+    (project / "devices/configuration.json").write_text(json.dumps({"deviceBoard": "Arduino Uno"}))
+    (project / "devices/pin-mapping.json").write_text(json.dumps({
+        "Arduino Uno": [{"pin": "2", "pinType": "digitalInput", "address": "%IX0.0", "alias": "Start"}],
+        "Arduino Mega": [{"pin": "22", "pinType": "digitalOutput", "address": "%QX0.0"}],
+    }))
+    (project / "devices/servers/Local.json").write_text(json.dumps({
+        "name": "Local", "protocol": "modbus-tcp",
+    }))
+    (project / "devices/remote/Drive.json").write_text(json.dumps({
+        "name": "Drive", "protocol": "modbus-tcp",
+        "modbusTcpConfig": {"timeout": 1000, "ioGroups": [{
+            "id": "g1", "name": "Inputs", "functionCode": "3", "cycleTime": 100,
+            "offset": "0", "length": 1, "errorHandling": "keep-last-value", "ioPoints": [{
+                "id": "p1", "name": "Speed", "type": "WORD", "iecLocation": "%IW0", "alias": "ActualSpeed",
+            }],
+        }]},
+    }))
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    model = inspect_native_project(str(project), include_model=True)
+    assert not model["warnings"], model["warnings"]
+    configuration = model["model"]["inspection"]["configuration"]
+    assert configuration["execution"] == get_execution_configuration(str(project))
+    assert configuration["globals"] == list_global_variables(str(project))
+    assert configuration["io"] == get_io_configuration(str(project))
+    assert configuration["execution"]["tasks"][1]["interval"] is None
+    symbols = list_symbols(
+        str(project), kinds=["communication_object", "global_variable_list", "global_variable"],
+    )
+    communication = [item for item in symbols["symbols"] if item["kind"] == "communication_object"]
+    assert communication == sorted(configuration["communication"], key=lambda item: item["qualified_name"])
+    assert communication[0]["detail"]["io_points"] == [{
+        "id": "p1", "name": "Speed", "iecLocation": "%IW0", "alias": "ActualSpeed",
+    }]
+    assert any(item["qualified_name"] == "Plant.Enabled" for item in symbols["symbols"])
+    assert get_project_overview(str(project)) == get_project_overview(str(project), native_model=True)
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+
+def test_scoped_configuration_does_not_require_valid_pous_or_other_collections(project: Path) -> None:
+    metadata = json.loads((project / "project.json").read_text())
+    resource = metadata["data"]["configuration"]["resource"]
+    resource["globalVariables"] = {"invalid": True}
+    resource["tasks"] = [{"name": "Fast", "triggering": "Cyclic", "interval": "T#20ms", "priority": 0}]
+    (project / "project.json").write_text(json.dumps(metadata))
+    (project / "pous/programs/main.st").write_text("not a POU")
+    assert get_execution_configuration(str(project))["tasks"][0]["name"] == "Fast"
+    with pytest.raises(ToolError, match="global variables must be an array"):
+        list_global_variables(str(project))
+    assert get_io_configuration(str(project)) == {"device_board": "OpenPLC Simulator", "io_points": []}
+
+
+def test_malformed_split_communication_does_not_fall_back_to_embedded(project: Path) -> None:
+    metadata = json.loads((project / "project.json").read_text())
+    metadata["data"]["servers"] = [{"name": "Old", "protocol": "modbus-tcp"}]
+    (project / "project.json").write_text(json.dumps(metadata))
+    (project / "devices/servers").mkdir(parents=True)
+    (project / "devices/servers/Bad.json").write_text(json.dumps({"name": "Bad", "protocol": "invalid"}))
+    with pytest.raises(ToolError, match=r"devices/servers/Bad\.json"):
+        list_symbols(str(project), kinds=["communication_object"])
+
+
+def test_native_model_rejects_legacy_pin_name(project: Path) -> None:
+    (project / "devices").mkdir()
+    (project / "devices/pin-mapping.json").write_text(json.dumps({
+        "OpenPLC Simulator": [{"pin": "2", "pinType": "digitalInput", "address": "%IX0.0", "name": "Old"}],
+    }))
+    result = validate_project(str(project), native_model=True)
+    assert not result["valid"]
+    assert any("legacy pin name" in warning for warning in result["warnings"])
 
 
 @pytest.fixture
@@ -126,3 +330,245 @@ async def test_native_model_mcp_contract(project: Path) -> None:
         assert not result.is_error
         assert result.structured_content is not None
         assert result.structured_content["native_evidence"]["type_references"]
+
+
+def test_native_project_callable_signatures(project: Path) -> None:
+    (project / "pous/functions").mkdir()
+    (project / "pous/function-blocks").mkdir()
+    (project / "pous/functions/AddOne.st").write_text(
+        "FUNCTION AddOne : INT\nVAR_INPUT\n    value : INT;\nEND_VAR\n"
+        "AddOne := value + 1;\nEND_FUNCTION\n"
+    )
+    (project / "pous/function-blocks/Drive.st").write_text(
+        "FUNCTION_BLOCK Drive\nVAR_INPUT\n    start : BOOL;\nEND_VAR\n"
+        "VAR_OUTPUT\n    running : BOOL;\nEND_VAR\nVAR\n    internalState : INT;\nEND_VAR\n"
+        "running := start;\nEND_FUNCTION_BLOCK\n"
+    )
+    model = inspect_native_project(str(project), include_model=True)
+    assert not model["warnings"], model["warnings"]
+    signatures = {entry["name"]: entry for entry in model["model"]["inspection"]["pouSignatures"]}
+    assert signatures["AddOne"] == {
+        "name": "AddOne", "kind": "function", "return_type": "INT",
+        "pins": [{"name": "value", "class": "input", "type": "INT"}],
+    }
+    assert signatures["Drive"] == {
+        "name": "Drive", "kind": "function-block", "return_type": None,
+        "pins": [
+            {"name": "start", "class": "input", "type": "BOOL"},
+            {"name": "running", "class": "output", "type": "BOOL"},
+        ],
+    }
+
+
+def test_native_call_coordinates_and_error_fallback(project: Path) -> None:
+    functions = project / "pous/functions"
+    functions.mkdir()
+    (functions / "AddOne.st").write_bytes(
+        b"FUNCTION AddOne : INT\r\nVAR_INPUT\r\n    value : INT;\r\nEND_VAR\r\n"
+        b"AddOne := value + 1;\r\nEND_FUNCTION\r\n"
+    )
+    path = project / "pous/programs/main.st"
+    source = "PROGRAM main\r\nVAR\r\n    count : INT;\r\nEND_VAR\r\n\r\n"
+    body = "(* \U0001f600 *) count := aDdOnE(count);"
+    path.write_bytes((source + body + "\r\nEND_PROGRAM\r\n").encode("utf-8"))
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    result = find_references(str(project), "ADDONE")
+    calls = [site for site in result["references"] if site["pou_name"] == "main"]
+    assert len(calls) == 1
+    assert (calls[0]["line"], calls[0]["column"]) == (1, body.index("aDdOnE") + 1)
+    assert calls[0]["resolution"] == "resolved"
+    assert result["completeness"] == "partial"
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    # A compilation error elsewhere must not turn a lexical match into a binding.
+    path.write_bytes((source + body + "\r\ncount := ;\r\nEND_PROGRAM\r\n").encode("utf-8"))
+    result = find_references(str(project), "AddOne")
+    calls = [site for site in result["references"] if site["pou_name"] == "main"]
+    assert len(calls) == 1
+    assert calls[0]["resolution"] == "unresolved"
+    assert any(note.startswith("Candidate:") for note in calls[0]["notes"])
+    assert result["completeness"] == "partial"
+
+
+
+def test_native_fb_instance_and_scoped_variable_binding(project: Path) -> None:
+    blocks = project / "pous/function-blocks"
+    blocks.mkdir()
+    (blocks / "DriveBlock.st").write_text(
+        "FUNCTION_BLOCK DriveBlock\nVAR_INPUT\n    Enable : BOOL;\nEND_VAR\n"
+        "VAR_OUTPUT\n    Running : BOOL;\nEND_VAR\nRunning := Enable;\nEND_FUNCTION_BLOCK\n"
+    )
+    main = project / "pous/programs/main.st"
+    main.write_text(
+        "PROGRAM main\nVAR\n    drive : DriveBlock;\n    count : INT;\n    ready : BOOL;\nEND_VAR\n"
+        "count := count + 1;\nIF ready THEN\n"
+        "    dRiVe(Enable := ready, Running => ready);\nEND_IF;\nEND_PROGRAM\n"
+    )
+    (project / "pous/programs/Other.st").write_text(
+        "PROGRAM Other\nVAR\n    count : INT;\nEND_VAR\ncount := count + 2;\nEND_PROGRAM\n"
+    )
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    fb = find_references(str(project), "driveblock", symbol_kind="pou")
+    assert fb["target"]["resolution"] == "resolved"
+    assert [(s["pou_name"], s["kind"], s["resolution"], s["line"], s["column"])
+            for s in fb["references"]] == [("main", "call", "resolved", 3, 5)], fb
+    assert "instance token" in fb["references"][0]["notes"][1]
+    instance = find_references(str(project), "MAIN.DRIVE")
+    assert instance["target"]["kind"] == "local_variable"
+    assert [(s["kind"], s["resolution"], s["line"], s["column"])
+            for s in instance["references"]] == [("call", "resolved", 3, 5)], instance
+    local = find_references(str(project), "main.count")
+    assert local["target"]["name"] == "main.count"
+    assert [(s["pou_name"], s["kind"], s["resolution"], s["line"], s["column"])
+            for s in local["references"]] == [
+        ("main", "write", "resolved", 1, 1), ("main", "read", "resolved", 1, 10),
+    ], local
+    assert not find_references(
+        str(project), "main.count", direction="outgoing", pou_name="Other",
+    )["references"]
+    ready = find_references(str(project), "main.ready")
+    assert [(s["kind"], s["resolution"]) for s in ready["references"]] == [
+        ("read", "resolved"), ("read", "resolved"), ("write", "resolved"),
+    ], ready
+    forward = get_dependencies(str(project), "main")
+    reverse = get_dependencies(str(project), "DriveBlock")
+    calls = [e for e in forward["dependencies"] if e["target"] == "DriveBlock" and e["kind"] == "call"]
+    assert calls == [
+        e for e in reverse["reverse_dependencies"] if e["source"] == "main" and e["kind"] == "call"
+    ]
+    assert calls[0]["site"] == fb["references"][0]
+    assert any(e["target"] == "DriveBlock" and e["kind"] == "type" for e in forward["dependencies"])
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    # A compilation error in the same project suppresses native binding proof.
+    main.write_text(main.read_text().replace("count := count + 1;", "count := ;"))
+    broken = find_references(str(project), "main.drive")
+    assert broken["references"] and all(s["resolution"] == "unresolved" for s in broken["references"])
+    assert broken["completeness"] == "partial"
+    assert not find_references(str(project), "DriveBlock")["references"]
+
+
+
+def test_native_fb_binding_is_scoped_to_owning_declaration(project: Path) -> None:
+    blocks = project / "pous/function-blocks"
+    blocks.mkdir()
+    (blocks / "Worker.st").write_text("FUNCTION_BLOCK Worker\nEND_FUNCTION_BLOCK\n")
+    (blocks / "Controller.st").write_text(
+        "FUNCTION_BLOCK Controller\nVAR\n    driveUnit : Worker;\nEND_VAR\n"
+        "driveUnit();\nEND_FUNCTION_BLOCK\n"
+    )
+    (project / "pous/programs/main.st").write_text(
+        "PROGRAM main\nVAR\n    driveUnit : INT;\nEND_VAR\n"
+        "driveUnit := driveUnit + 1;\nEND_PROGRAM\n"
+    )
+    result = find_references(str(project), "Worker")
+    assert [(s["pou_name"], s["kind"], s["resolution"]) for s in result["references"]] == [
+        ("Controller", "call", "resolved"),
+    ], result
+    assert [(s["kind"], s["resolution"]) for s in
+            find_references(str(project), "Controller.driveUnit")["references"]] == [("call", "resolved")]
+    assert [(s["kind"], s["resolution"]) for s in
+            find_references(str(project), "main.driveUnit")["references"]] == [
+        ("write", "resolved"), ("read", "resolved"),
+    ]
+
+
+
+def test_native_formal_parameter_directions(project: Path) -> None:
+    blocks = project / "pous/function-blocks"
+    blocks.mkdir()
+    (blocks / "Adjuster.st").write_text(
+        "FUNCTION_BLOCK Adjuster\nVAR_INPUT\n    amount : INT;\nEND_VAR\n"
+        "VAR_IN_OUT\n    position : INT;\nEND_VAR\n"
+        "VAR_OUTPUT\n    outputValue : INT;\nEND_VAR\n"
+        "position := position + amount;\noutputValue := position;\nEND_FUNCTION_BLOCK\n"
+    )
+    functions = project / "pous/functions"
+    functions.mkdir()
+    (functions / "Increment.st").write_text(
+        "FUNCTION Increment : INT\nVAR_INPUT\n    value : INT;\nEND_VAR\n"
+        "Increment := value + 1;\nEND_FUNCTION\n"
+    )
+    main = project / "pous/programs/main.st"
+    main.write_text(
+        "PROGRAM main\nVAR\n    adjust : Adjuster;\n    delta : INT;\n"
+        "    targetPos : INT;\n    resultValue : INT;\nEND_VAR\n"
+        "adjust(delta, position := targetPos, outputValue => resultValue);\n"
+        "resultValue := Increment(delta);\n"
+        "resultValue := Increment(value := delta);\nEND_PROGRAM\n"
+    )
+    actual = find_references(str(project), "main.delta")
+    assert [(site["kind"], site["resolution"], site["line"], site["column"])
+            for site in actual["references"]] == [
+        ("read", "resolved", 1, 8), ("read", "resolved", 2, 26), ("read", "resolved", 3, 35),
+    ], actual
+    inout = find_references(str(project), "main.targetPos")
+    assert [(site["kind"], site["resolution"], site["line"], site["column"])
+            for site in inout["references"]] == [
+        ("read", "resolved", 1, 27), ("write", "resolved", 1, 27),
+    ], inout
+    assert all(any("VAR_IN_OUT" in note for note in site["notes"]) for site in inout["references"])
+    output = find_references(str(project), "main.resultValue")
+    assert [(site["kind"], site["resolution"]) for site in output["references"]] == [
+        ("write", "resolved"), ("write", "resolved"), ("write", "resolved"),
+    ], output
+    # The formal label is not an actual argument referring to a local.
+    main.write_text(main.read_text().replace("delta : INT;", "delta : INT;\n    value : INT;"))
+    labels = find_references(str(project), "main.value")
+    assert labels["references"] and all(site["resolution"] == "unresolved" for site in labels["references"])
+    main.write_text(main.read_text().replace("position := targetPos", "missing := targetPos"))
+    assert all(site["resolution"] != "resolved"
+               for site in find_references(str(project), "main.targetPos")["references"])
+
+
+
+def test_native_configuration_global_and_gvl_bindings(project: Path) -> None:
+    metadata = json.loads((project / "project.json").read_text())
+    resource = metadata["data"]["configuration"]["resource"]
+
+    def variable(name: str) -> dict:
+        return {
+            "name": name, "class": "global", "type": {"definition": "base-type", "value": "BOOL"},
+            "location": "", "initialValue": "", "documentation": "",
+        }
+
+    resource["globalVariables"] = [variable("Permit")]
+    resource["tasks"] = [{"name": "Cycle", "triggering": "Cyclic", "interval": "T#20ms", "priority": 0}]
+    resource["instances"] = [{"name": "MainInstance", "task": "Cycle", "program": "main"}]
+    metadata["data"]["globalVariableLists"] = [{"name": "Plant", "variables": [variable("Ready")]}]
+    (project / "project.json").write_text(json.dumps(metadata))
+    main = project / "pous/programs/main.st"
+    main.write_bytes(
+        b"PROGRAM main\r\nVAR_EXTERNAL\r\n    Permit : BOOL;\r\nEND_VAR\r\n"
+        b"Permit := Plant.Ready;\r\npLaNt.rEaDy := Permit;\r\nEND_PROGRAM\r\n"
+    )
+    (project / "pous/programs/Other.st").write_text(
+        "PROGRAM Other\nVAR\n    Permit : BOOL;\nEND_VAR\nPermit := TRUE;\nEND_PROGRAM\n"
+    )
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    global_ref = find_references(str(project), "Permit", symbol_kind="global_variable")
+    sites = [s for s in global_ref["references"] if s["pou_name"] == "main"]
+    assert [(s["kind"], s["resolution"], s["line"], s["column"]) for s in sites] == [
+        ("write", "resolved", 1, 1), ("read", "resolved", 2, 16),
+    ], global_ref
+    assert all(s["resolution"] != "resolved" for s in global_ref["references"] if s["pou_name"] == "Other")
+    member = find_references(str(project), "Plant.Ready")
+    assert [(s["kind"], s["resolution"], s["line"], s["column"]) for s in member["references"]] == [
+        ("qualified_read", "resolved", 1, 11), ("qualified_write", "resolved", 2, 1),
+    ], member
+    deps = get_dependencies(str(project), "main")
+    for result, name in [(global_ref, "Permit"), (member, "Plant.Ready")]:
+        expected = [s for s in result["references"] if s["pou_name"] == "main"]
+        assert [e["site"] for e in deps["dependencies"] if e["target"] == name] == sorted(
+            expected, key=lambda s: (s["kind"], s["line"] or 0),
+        )
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    # Noncontiguous access remains unqualified, without invalidating unrelated proof.
+    main.write_bytes(main.read_bytes().replace(b"pLaNt.rEaDy", b"Plant . Ready"))
+    assert any(s["resolution"] == "resolved"
+               for s in find_references(str(project), "Permit")["references"])
+
+    # A mismatched external must not be accepted just because its name matches.
+    main.write_bytes(main.read_bytes().replace(b"Permit : BOOL", b"Permit : INT"))
+    assert all(s["resolution"] != "resolved" for s in find_references(str(project), "Permit")["references"])
