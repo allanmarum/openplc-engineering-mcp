@@ -734,6 +734,34 @@ def _native_scoped_sites(
     return [site for site in evidence.scoped if site.path == path]
 
 
+def _native_global_sites(
+    evidence: NativeCallEvidence, pou: PouInfo, content: str, target: str, index: SymbolIndex
+) -> list[ReferenceSite]:
+    if _resolve_target(index, target, None)[0] != "resolved" or _candidates_for(index, target) != [
+        "global_variable"
+    ]:
+        return []
+    sites: list[ReferenceSite] = []
+    for binding in _native_scoped_sites(evidence, pou["path"], content):
+        if not binding.kind.startswith("global_") or not _casefold_equal(binding.name, target):
+            continue
+        read: ReferenceKind = "qualified_read" if "." in target else "read"
+        write: ReferenceKind = "qualified_write" if "." in target else "write"
+        roles = [read] if binding.kind == "global_read" else (
+            [write] if binding.kind == "global_write" else [read, write]
+        )
+        notes = ["Confirmed: native VAR_EXTERNAL binding to a unique configuration global or GVL member."]
+        if binding.kind == "global_inout":
+            notes.append("Native VAR_IN_OUT binding permits both reading and writing this actual.")
+        for role in roles:
+            sites.append({
+                "pou_name": pou["name"], "pou_language": pou["language"], "kind": role,
+                "line": binding.line, "column": binding.column, "node_id": None, "rung_id": None,
+                "scope": "body", "resolution": "resolved", "notes": notes,
+            })
+    return sites
+
+
 def _native_fb_sites(
     evidence: NativeCallEvidence, pou: PouInfo, content: str, target: str, index: SymbolIndex
 ) -> list[ReferenceSite]:
@@ -822,7 +850,9 @@ def _qualify_local_site(
             if binding.kind == "fb_instance":
                 site["notes"].append(f'Native project FB type: "{binding.target}".')
             if binding.kind == "local_inout":
-                site["notes"].append("Native VAR_IN_OUT binding permits both reading and writing this actual.")
+                site["notes"].append(
+                    "Native VAR_IN_OUT binding permits both reading and writing this actual."
+                )
             return
     site["notes"].append(
         "Candidate: scoped variable occurrence without qualified native binding and access role."
@@ -932,7 +962,13 @@ def find_references(
                 and symbol_kind in (None, "pou")):
             instance_sites = _native_fb_sites(call_evidence, pou, content, target_canonical, index)
             references.extend(instance_sites)
-        instance_positions = {(site["line"], site["column"]) for site in instance_sites}
+        global_sites = (
+            _native_global_sites(call_evidence, pou, content, target_canonical, index)
+            if local_target is None and target_resolution == "resolved"
+            and symbol_kind in (None, "global_variable") else []
+        )
+        references.extend(global_sites)
+        native_positions = {(site["line"], site["column"]) for site in instance_sites + global_sites}
 
         if language in ("ld", "fbd"):
             try:
@@ -974,7 +1010,7 @@ def find_references(
                     scoped_bindings.setdefault((binding.line, binding.column), []).append(binding)
         for start, end, matched_text in _scan_target_occurrences(body_text, scan_name, scan_canonical):
             line, column = _offset_to_line_col(body_text, start)
-            if (line, column) in instance_positions:
+            if (line, column) in native_positions:
                 continue
             if local_target is not None:
                 classification = _classify_use(blank_trivia(body_text), start, end, language=language)
@@ -1144,9 +1180,28 @@ def _dependency_edges_for_names(
                 {"source": source["name"], "target": name, "kind": site["kind"], "site": site}
             )
 
+    # Native global sites are authoritative for the exact identity/coordinate.
+    # Replace lexical candidates at the same coordinate, preserving other
+    # candidates and emitting both potential access roles for VAR_IN_OUT.
+    requested = {name.casefold(): name for name in sorted(names)}
+    global_targets = {
+        binding.name for binding in _native_scoped_sites(call_evidence, source["path"], content)
+        if binding.kind.startswith("global_") and binding.name.casefold() in requested
+    }
+    for target in sorted(global_targets, key=str.casefold):
+        name = requested[target.casefold()]
+        sites = _native_global_sites(call_evidence, source, content, name, index)
+        positions = {(site["line"], site["column"]) for site in sites}
+        edges = [
+            edge for edge in edges
+            if not (_casefold_equal(edge["target"], name)
+                    and (edge["site"]["line"], edge["site"]["column"]) in positions)
+        ]
+        for site in sites:
+            edges.append({"source": source["name"], "target": name, "kind": site["kind"], "site": site})
+
     # An indirect FB call is a dependency on its native declared type, even
     # when the type name never appears in the body. Keep declaration edges too.
-    requested = {name.casefold(): name for name in sorted(names)}
     fb_targets = {
         binding.target for binding in _native_scoped_sites(call_evidence, source["path"], content)
         if binding.kind == "fb_instance" and binding.target is not None

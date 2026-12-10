@@ -71,7 +71,7 @@ function projectGlobal(variable, declared = variable.type.value) {
   }
 }
 
-function inspectGlobals(schemas, resource) {
+function readGlobalModels(schemas, resource) {
   const values = array(resource.globalVariables === undefined ? [] : resource.globalVariables,
     'project.json global variables')
   const schema = schemas.PLCConfigurationSchema.shape.resource.shape.globalVariables.element
@@ -80,11 +80,15 @@ function inspectGlobals(schemas, resource) {
     const input = variableInput(value, label)
     const native = parsed(schema, input, label)
     // Base-type validation may canonicalize casing. The public field is the stored declared text.
-    return projectGlobal(native, input.type.value)
+    return { native, declared: input.type.value }
   })
 }
 
-function inspectGvls(schemas, lists) {
+function inspectGlobals(schemas, resource) {
+  return readGlobalModels(schemas, resource).map(v => projectGlobal(v.native, v.declared))
+}
+
+function readGvlModels(schemas, lists) {
   return array(lists, 'project.json data.globalVariableLists').map((entry, index) => {
     const label = 'global variable list at index ' + index
     if (!object(entry)) throw new Error(label + ' is not an object')
@@ -92,11 +96,15 @@ function inspectGvls(schemas, lists) {
     const members = array(entry.variables ?? [], 'global variable list "' + entry.name.trim() + '" variables')
     const variables = members.map((v, i) => variableInput(v, label + ' member ' + i))
     const model = parsed(schemas.PLCGlobalVariableListSchema, { ...entry, variables }, label)
-    return {
-      name: model.name.trim(), qualifier: model.qualifier || null, documentation: model.documentation || null,
-      variables: model.variables.map((v, i) => projectGlobal(v, variables[i].type.value)),
-    }
+    return { native: { ...model, name: model.name.trim() }, declared: variables.map(v => v.type.value) }
   })
+}
+
+function inspectGvls(schemas, lists) {
+  return readGvlModels(schemas, lists).map(({ native, declared }) => ({
+    name: native.name, qualifier: native.qualifier || null, documentation: native.documentation || null,
+    variables: native.variables.map((v, i) => projectGlobal(v, declared[i])),
+  }))
 }
 
 function projectIO(configuration, mapping) {
@@ -192,4 +200,5 @@ function inspectConfiguration(upstream, request) {
 
 module.exports = {
   inspectConfiguration, inspectExecution, inspectGlobals, inspectGvls, inspectIO, projectCommunication,
+  readGlobalModels, readGvlModels,
 }

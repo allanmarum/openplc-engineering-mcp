@@ -5,27 +5,53 @@ const { isDeepStrictEqual } = require('node:util')
 const { inspectPouHeader, projectVariable, projectDatatype } = require('./native_inspection.cjs')
 const { libraryReferences, projectCallableSignatures } = require('./native_catalog.cjs')
 const { inspectExecution, inspectGlobals, inspectGvls, inspectIO, projectCommunication } = require('./native_configuration.cjs')
+const { prepareContext, validateContext, bindGlobal } = require('./native_semantic_context.cjs')
 
 // Use the pinned analyzer on the exact persisted ST source set. Keep the
 // existing persisted-file coordinate convention separate from MCP body sites.
-function analyzeSources(upstream, raw) {
+function analyzeSources(upstream, raw, context = null) {
   const sources = [...raw.dataTypeFiles, ...raw.pouFiles]
   const locations = []
   let line = 1
   const source = sources.map(file => {
-    const text = file.content.replace(/\r\n/g, '\n')
+    let text = file.content.replace(/\r\n/g, '\n')
+    let insertedAt = 0, insertedLines = 0
+    const extra = context?.prefixByPath.get(file.relativePath)
+    if (extra) {
+      const prefix = extra.prefix.replace(/\r\n/g, '\n')
+      if (!text.startsWith(prefix)) throw new Error('Persisted declaration boundary differs from native input')
+      // Split only at a physical line boundary. Never normalize/reindent the
+      // stored body beyond the existing CRLF -> LF analyzer convention.
+      let at = prefix.length
+      if (!prefix.endsWith('\n')) {
+        const end = text.indexOf('\n', at)
+        if (end < 0 || text.slice(at, end).trim()) throw new Error('Unsupported declaration/body boundary')
+        at = end + 1
+      }
+      insertedAt = text.slice(0, at).split('\n').length
+      insertedLines = extra.text.split('\n').length - 1
+      text = text.slice(0, at) + extra.text + text.slice(at)
+    }
     const lines = text.split('\n').length
-    locations.push({ path: file.relativePath, first: line, last: line + lines - 1 })
+    locations.push({ path: file.relativePath, first: line, last: line + lines - 1, insertedAt, insertedLines })
     line += lines
     return text
-  }).join('\n')
+  })
+  // Generated TYPE and CONFIGURATION positions have no persisted POU
+  // coordinate and are intentionally excluded from navigation.
+  if (context) source.push(context.generatedTypes, context.generatedConfig)
   const compiler = upstream('strucpp')
-  const result = compiler.analyze(source)
+  const result = compiler.analyze(source.join('\n'))
   const locate = span => {
     if (!span) return null
     const location = locations.find(f => span.startLine >= f.first && span.startLine <= f.last)
     if (!location) return null
-    return { path: location.path, line: span.startLine - location.first + 1, column: span.startCol }
+    let localLine = span.startLine - location.first + 1
+    if (location.insertedLines && localLine >= location.insertedAt) {
+      if (localLine < location.insertedAt + location.insertedLines) return null
+      localLine -= location.insertedLines
+    }
+    return { path: location.path, line: localLine, column: span.startCol }
   }
   return { compiler, result, locate }
 }
@@ -49,18 +75,20 @@ function inspectCallBindings(upstream, request) {
   const resource = config.resource === undefined ? {} : config.resource
   if (!object(resource)) return unsupported('Invalid resource configuration')
   const schemas = upstream('./src/backend/shared/types/PLC/open-plc')
-  if (inspectGlobals(schemas, resource).length ||
-      inspectGvls(schemas, data.globalVariableLists === undefined ? [] : data.globalVariableLists).length ||
-      libraryReferences(upstream, data.libraries === undefined ? [] : data.libraries).length ||
+  if (libraryReferences(upstream, data.libraries === undefined ? [] : data.libraries).length ||
       raw.serverFiles.length || raw.remoteDeviceFiles.length || raw.hmiFiles.length ||
       [data.servers, data.remoteDevices].some(value => value !== undefined &&
         (!Array.isArray(value) || value.length))) {
     return unsupported('External engineering context is not reconstructed by this scoped analyzer')
   }
-  const { compiler, result, locate } = analyzeSources(upstream, raw)
+  const context = prepareContext(upstream, schemas, resource, data.globalVariableLists === undefined ? [] : data.globalVariableLists, expected)
+  if (context?.unsupported) return unsupported(context.unsupported)
+  const { compiler, result, locate } = analyzeSources(upstream, raw, context)
   if (result.errors.length || !result.ast || !result.symbolTables) {
     return { status: 'analysis_errors', reason: 'STruC++ did not return an error-free analyzed source set', bindings: [] }
   }
+  const globals = validateContext(context, result)
+  if (globals?.unsupported) return unsupported(globals.unsupported)
   const { ast, symbolTables, stdFunctionRegistry } = result
   const { bindCallArguments, declaredCallParams, functionParamRequired, instanceCallParams } =
     upstream('strucpp/dist/semantic/call-binding.js')
@@ -110,6 +138,9 @@ function inspectCallBindings(upstream, request) {
     const bare = node => node && node.kind === 'VariableExpression' &&
       !node.instancePath && !node.typedLiteral && !node.isDereference &&
       !node.subscripts.length && !node.fieldAccess.length && !node.accessChain?.length
+    const simpleAccess = node => bare(node) || (node && node.kind === 'VariableExpression' &&
+      !node.instancePath && !node.typedLiteral && !node.isDereference && !node.subscripts.length &&
+      node.accessChain?.length === 1 && node.accessChain[0].kind === 'field')
     const add = (kind, name, node, target) => {
       const location = locate(node.sourceSpan)
       if (!location || location.path !== path) return
@@ -126,7 +157,7 @@ function inspectCallBindings(upstream, request) {
         if (['FunctionCallExpression', 'MethodCallExpression', 'RefExpression',
           'DrefExpression', 'NewExpression'].includes(node.kind)) return false
         if (node.kind === 'VariableExpression') {
-          if (bare(node)) roles.set(node, 'local_read')
+          if (simpleAccess(node)) roles.set(node, 'local_read')
           return false
         }
       })
@@ -184,7 +215,7 @@ function inspectCallBindings(upstream, request) {
             param.declaration.type.referenceKind !== 'none') return
         if (param.direction === 'input') {
           if (!arg.isOutput) markRead(arg.value)
-        } else if (bare(arg.value)) {
+        } else if (simpleAccess(arg.value)) {
           if (param.direction === 'output' && arg.isOutput) roles.set(arg.value, 'local_write')
           if (param.direction === 'inout' && !arg.isOutput) roles.set(arg.value, 'local_inout')
         }
@@ -198,7 +229,7 @@ function inspectCallBindings(upstream, request) {
             statementCalls.add(node.call)
             break
           case 'AssignmentStatement':
-            if (bare(node.target)) roles.set(node.target, 'local_write')
+            if (simpleAccess(node.target)) roles.set(node.target, 'local_write')
             markRead(node.value)
             break
           case 'IfStatement': case 'ElsifClause': case 'WhileStatement': case 'RepeatStatement':
@@ -221,6 +252,14 @@ function inspectCallBindings(upstream, request) {
         qualifyArguments(call, node)
       })
       compiler.walkAST(statement, node => {
+        if (simpleAccess(node) && node.resolvedType) {
+          const global = bindGlobal(globals, owner, scope, node)
+          const role = roles.get(node)
+          if (global && role) {
+            add(role.replace('local_', 'global_'), global, node)
+            return
+          }
+        }
         if (bare(node) && node.resolvedType) {
           const symbol = local(node.name)
           if (symbol && !symbol.declaration.type.isReference &&
@@ -237,7 +276,7 @@ function inspectCallBindings(upstream, request) {
       if (bindings.length > limit) return unsupported('Native reference projection exceeds its result limit')
     }
   }
-  return { status: 'analyzed', reason: 'Scoped project calls and local variable references in an error-free ST source set', bindings }
+  return { status: 'analyzed', reason: 'Scoped project calls and variable references in an error-free ST source set', bindings }
 }
 
 // The optional whole-project probe retains the existing native AST search

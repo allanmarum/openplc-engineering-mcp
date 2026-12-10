@@ -262,7 +262,10 @@ def inspect_native_project(
     return result
 
 
-ScopedKind = Literal["fb_instance", "local_read", "local_write", "local_inout", "local_reference"]
+ScopedKind = Literal[
+    "fb_instance", "local_read", "local_write", "local_inout", "local_reference",
+    "global_read", "global_write", "global_inout",
+]
 
 
 @dataclass(frozen=True)
@@ -368,18 +371,25 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                 raise ToolError("Invalid native call binding location")
             path = location["path"]
             name = binding["name"]
-            if not name or not name.isidentifier():
+            kind = binding.get("kind")
+            global_kinds = {"global_read", "global_write", "global_inout"}
+            if not name or not (name.isidentifier() or (
+                kind in global_kinds and len(name.split(".")) == 2
+                and all(part.isidentifier() for part in name.split("."))
+            )):
                 raise ToolError("Invalid native reference identifier")
             if path not in coordinates:
                 coordinates[path] = _body_coordinates(snapshot, path)
             position = _body_call_position(
                 coordinates[path], path, location["line"], location["column"], name,
             )
-            kind = binding.get("kind")
             if kind == "function":
                 sites.add(position)
                 continue
-            if kind not in {"fb_instance", "local_read", "local_write", "local_inout", "local_reference"}:
+            if kind not in {
+                "fb_instance", "local_read", "local_write", "local_inout", "local_reference",
+                *global_kinds,
+            }:
                 raise ToolError("Invalid native scoped reference kind")
             target_name = None
             if kind == "fb_instance":

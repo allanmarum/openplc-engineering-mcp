@@ -519,3 +519,51 @@ def test_native_formal_parameter_directions(project: Path) -> None:
     main.write_text(main.read_text().replace("position := targetPos", "missing := targetPos"))
     assert all(site["resolution"] != "resolved"
                for site in find_references(str(project), "main.targetPos")["references"])
+
+
+
+def test_native_configuration_global_and_gvl_bindings(project: Path) -> None:
+    metadata = json.loads((project / "project.json").read_text())
+    resource = metadata["data"]["configuration"]["resource"]
+
+    def variable(name: str) -> dict:
+        return {
+            "name": name, "class": "global", "type": {"definition": "base-type", "value": "BOOL"},
+            "location": "", "initialValue": "", "documentation": "",
+        }
+
+    resource["globalVariables"] = [variable("Permit")]
+    resource["tasks"] = [{"name": "Cycle", "triggering": "Cyclic", "interval": "T#20ms", "priority": 0}]
+    resource["instances"] = [{"name": "MainInstance", "task": "Cycle", "program": "main"}]
+    metadata["data"]["globalVariableLists"] = [{"name": "Plant", "variables": [variable("Ready")]}]
+    (project / "project.json").write_text(json.dumps(metadata))
+    main = project / "pous/programs/main.st"
+    main.write_bytes(
+        b"PROGRAM main\r\nVAR_EXTERNAL\r\n    Permit : BOOL;\r\nEND_VAR\r\n"
+        b"Permit := Plant.Ready;\r\npLaNt.rEaDy := Permit;\r\nEND_PROGRAM\r\n"
+    )
+    (project / "pous/programs/Other.st").write_text(
+        "PROGRAM Other\nVAR\n    Permit : BOOL;\nEND_VAR\nPermit := TRUE;\nEND_PROGRAM\n"
+    )
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    global_ref = find_references(str(project), "Permit", symbol_kind="global_variable")
+    sites = [s for s in global_ref["references"] if s["pou_name"] == "main"]
+    assert [(s["kind"], s["resolution"], s["line"], s["column"]) for s in sites] == [
+        ("write", "resolved", 1, 1), ("read", "resolved", 2, 15),
+    ], global_ref
+    assert all(s["resolution"] != "resolved" for s in global_ref["references"] if s["pou_name"] == "Other")
+    member = find_references(str(project), "Plant.Ready")
+    assert [(s["kind"], s["resolution"], s["line"], s["column"]) for s in member["references"]] == [
+        ("qualified_read", "resolved", 1, 11), ("qualified_write", "resolved", 2, 1),
+    ], member
+    deps = get_dependencies(str(project), "main")
+    for result, name in [(global_ref, "Permit"), (member, "Plant.Ready")]:
+        expected = [s for s in result["references"] if s["pou_name"] == "main"]
+        assert [e["site"] for e in deps["dependencies"] if e["target"] == name] == sorted(
+            expected, key=lambda s: (s["kind"], s["line"] or 0),
+        )
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    # A mismatched external must not be accepted just because its name matches.
+    main.write_bytes(main.read_bytes().replace(b"Permit : BOOL", b"Permit : INT"))
+    assert all(s["resolution"] != "resolved" for s in find_references(str(project), "Permit")["references"])
