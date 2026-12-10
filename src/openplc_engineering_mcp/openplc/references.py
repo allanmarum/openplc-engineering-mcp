@@ -774,7 +774,7 @@ def _native_library_sites(
             "notes": [
                 f'Confirmed: native selected library callable "{identity.qualified_name}" '
                 f'(archive version {identity.version}).',
-                "The coordinates identify the persisted call or instance token; no library code was executed.",
+                "Coordinates identify the persisted call or instance token; no library code was executed.",
             ],
         }
         for binding in _native_scoped_sites(evidence, pou["path"], content)

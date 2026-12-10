@@ -7,6 +7,7 @@ const { createHash } = require('node:crypto')
 const { parseArchive } = require('./native_catalog.cjs')
 
 const upper = name => name.toUpperCase()
+const identifier = value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(value)
 const hash = raw => createHash('sha256').update(raw).digest('hex')
 
 // The pinned desktop Editor includes STruC++'s bundled archives and the
@@ -121,11 +122,12 @@ function qualifyLibrarySymbols(context, ast, symbolTables) {
   }
   const qualified = new Map()
   for (const [key, identity] of context.unique) {
-    if (occupied.has(key)) continue
+    if (occupied.has(key) || !identifier(identity.name) || identity.library.includes('::')) continue
     const symbol = identity.kind === 'library_function'
       ? symbolTables.lookupFunction(identity.name) : symbolTables.lookupFunctionBlock(identity.name)
     if (!symbol || upper(symbol.name) !== key) continue
     if (identity.kind === 'library_fb_instance' && symbol.libraryName !== identity.library) continue
+    if (identity.kind === 'library_function' && ast.functions.includes(symbol.declaration)) continue
     // Native function symbols do not carry libraryName in the pinned SDK.
     // Unique registered manifest identity plus an absent project declaration
     // is required; the actual semantic symbol is retained for call proof.

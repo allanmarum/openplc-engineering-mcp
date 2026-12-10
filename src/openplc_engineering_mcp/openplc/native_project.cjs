@@ -95,6 +95,7 @@ function inspectCallBindings(upstream, request) {
   if (globals?.unsupported) return unsupported(globals.unsupported)
   const { ast, symbolTables, stdFunctionRegistry } = result
   const librarySymbols = qualifyLibrarySymbols(libraries, ast, symbolTables)
+  if (librarySymbols.size > 10000) return unsupported('Native library callable projection exceeds its result limit')
   const { bindCallArguments, declaredCallParams, functionParamRequired, instanceCallParams } =
     upstream('strucpp/dist/semantic/call-binding.js')
   const { stripEnEno } = upstream('strucpp/dist/ast-utils.js')
@@ -263,11 +264,12 @@ function inspectCallBindings(upstream, request) {
         // unsupported in this initial archive-qualified projection.
         if (symbol.variadic || ast.functions.includes(symbol.declaration)) return null
         const params = symbol.parameters.map(param => {
-          const direction = param.isInOut ? 'inout' : param.isOutput ? 'output' : 'input'
+          const direction = param.isInOut ? 'inout' : param.isOutput ? 'output' : param.isInput ? 'input' : null
           return { name: param.name.toUpperCase(), direction, declaration: param.declaration,
             required: functionParamRequired(direction,
               param.initialValue !== undefined || param.declaration.initialValue !== undefined) }
         })
+        if (params.some(param => !param.direction)) return null
         return { kind: 'library_function', name: archive.identity.name, target: archive.identity,
           params, args: stripEnEno(node.arguments) }
       }

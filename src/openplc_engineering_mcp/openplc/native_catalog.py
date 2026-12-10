@@ -145,7 +145,6 @@ def installed_library_details(name: str, version: str | None) -> dict[str, objec
     return installed_libraries_details([{"name": name, "version": version}])[0]
 
 
-
 @dataclass(frozen=True)
 class SemanticArchive:
     """Verified native archive bytes and inventory; never a project-supplied path."""

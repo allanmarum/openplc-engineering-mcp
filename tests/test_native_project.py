@@ -1,12 +1,13 @@
 """Native snapshot projection and reference evidence through the public functions."""
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from openplc_engineering_mcp.openplc import native_project
+from openplc_engineering_mcp.openplc import native_bridge, native_project
 from openplc_engineering_mcp.openplc.datatypes import list_datatypes
 from openplc_engineering_mcp.openplc.execution import get_execution_configuration
 from openplc_engineering_mcp.openplc.io import get_io_configuration
@@ -622,26 +623,31 @@ def test_native_datatype_rejects_mismatched_target(project: Path, monkeypatch: p
 
 
 def test_native_selected_library_function_and_fb(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # A synthetic manifest-only archive isolates semantic binding from C++
-    # linking and runtime availability. The pinned native archive parser and
-    # compiler register its actual function and FB symbols.
+    # Produce a real .stlib using the exact pinned compiler. This is a
+    # semantic-only probe: no generated C++ is built, linked or executed.
+    root, node = native_bridge._configuration()
+    compiled = subprocess.run(
+        [node, "--input-type=module", "-e", """
+            import { compileStlib } from 'strucpp';
+            const result = compileStlib([
+              {fileName: 'McpProbeAdd.st', source:
+                'FUNCTION McpProbeAdd : INT\\nVAR_INPUT\\nvalue : INT;\\nEND_VAR\\n' +
+                'McpProbeAdd := value + 1;\\nEND_FUNCTION\\n'},
+              {fileName: 'McpProbeDrive.st', source:
+                'FUNCTION_BLOCK McpProbeDrive\\nVAR_INPUT\\nEnable : BOOL;\\nEND_VAR\\n' +
+                'VAR_OUTPUT\\nRunning : BOOL;\\nEND_VAR\\nRunning := Enable;\\nEND_FUNCTION_BLOCK\\n'},
+            ], {name: 'mcp-semantic-probe', version: '1.0.0', namespace: 'mcp_probe'});
+            process.stdout.write(JSON.stringify(result));
+        """],
+        cwd=root, env=native_bridge._environment(), capture_output=True,
+        encoding="utf-8", timeout=30, check=True,
+    )
+    result = json.loads(compiled.stdout)
+    assert result["success"], result.get("errors")
+    archive = result["archive"]
+    assert archive["chunks"]
     pool = project.parent / "semantic-library-pool"
     pool.mkdir()
-    archive = {
-        "formatVersion": 1,
-        "manifest": {
-            "name": "mcp-semantic-probe", "version": "1.0.0", "namespace": "mcp_probe",
-            "isBuiltin": False, "headers": [], "types": [],
-            "functions": [{"name": "McpProbeAdd", "returnType": "INT", "parameters": [
-                {"name": "value", "type": "INT", "direction": "input"},
-            ]}],
-            "functionBlocks": [{
-                "name": "McpProbeDrive", "inputs": [{"name": "Enable", "type": "BOOL"}],
-                "outputs": [{"name": "Running", "type": "BOOL"}], "inouts": [],
-            }],
-        },
-        "chunks": [], "dependencies": [],
-    }
     file = pool / "probe.stlib"
     file.write_text(json.dumps(archive))
     monkeypatch.setenv("OPENPLC_MCP_LIBRARY_ROOTS", str(pool))
@@ -665,7 +671,8 @@ def test_native_selected_library_function_and_fb(project: Path, monkeypatch: pyt
         assert [(site["kind"], site["resolution"], site["line"], site["column"])
                 for site in result["references"]] == [("call", "resolved", line, column)], result
         deps = get_dependencies(str(project), "main")
-        assert [e["site"] for e in deps["dependencies"] if e["target"] == qualified] == result["references"]
+        assert [e["site"] for e in deps["dependencies"]
+                if e["target"].casefold() == qualified.casefold()] == result["references"]
     local = find_references(str(project), "main.delta")
     assert [(s["kind"], s["resolution"]) for s in local["references"]] == [("read", "resolved")], local
     local_fb = find_references(str(project), "main.drive")
@@ -684,3 +691,19 @@ def test_native_selected_library_function_and_fb(project: Path, monkeypatch: pyt
     (project / "project.json").write_text(json.dumps(metadata))
     wrong_version = find_references(str(project), "mcp-semantic-probe::McpProbeAdd")
     assert wrong_version["target"]["resolution"] != "resolved"
+
+    metadata["data"]["libraries"][0]["version"] = "1.0.0"
+    (project / "project.json").write_text(json.dumps(metadata))
+    real_invoke = native_project.invoke_native
+
+    def changed(*args, **kwargs):
+        response = real_invoke(*args, **kwargs)
+        if args[0] == "call_bindings":
+            file.write_text(file.read_text() + "\n")
+        return response
+
+    monkeypatch.setattr(native_project, "invoke_native", changed)
+    changed_pool = native_project.inspect_native_call_sites(str(project))
+    assert changed_pool.snapshot is None
+    assert not changed_pool.libraries
+    assert changed_pool.status.startswith("incomplete")

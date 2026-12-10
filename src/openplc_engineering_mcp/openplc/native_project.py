@@ -13,7 +13,10 @@ from typing import Any, Literal, cast
 from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.native_bridge import invoke_native
-from openplc_engineering_mcp.openplc.native_catalog import inspect_library_references, select_semantic_archives
+from openplc_engineering_mcp.openplc.native_catalog import (
+    inspect_library_references,
+    select_semantic_archives,
+)
 from openplc_engineering_mcp.openplc.pou_namespace import LibraryPool, library_pool
 from openplc_engineering_mcp.openplc.pou_source import split_source
 from openplc_engineering_mcp.openplc.project import (
@@ -392,6 +395,8 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
         if not isinstance(result, dict) or result.get("status") not in {
             "analyzed", "analysis_errors", "unsupported",
         } or not isinstance(result.get("reason"), str) or not isinstance(result.get("bindings"), list):
+            raise ToolError("Invalid native call binding projection")
+        if len(result["bindings"]) > 10000:
             raise ToolError("Invalid native call binding projection")
         type_bindings = result.get("typeBindings", [])
         if not isinstance(type_bindings, list) or len(type_bindings) > 10000:
