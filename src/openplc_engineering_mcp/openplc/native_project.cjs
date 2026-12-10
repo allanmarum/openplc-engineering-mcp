@@ -161,6 +161,7 @@ function inspectCallBindings(upstream, request) {
       const target = typeNames.get(typeName.toUpperCase())
       const location = locate(type.sourceSpan)
       if (!target || !location || location.path !== path ||
+          libraries?.reserved.has(typeName.toUpperCase()) ||
           symbolTables.lookupType(typeName)?.declaration !== target.declaration) return
       if (declaration && scope.lookupLocal(name)?.declaration !== declaration) return
       referenced.set(target.path, { path, target: { name: target.name, path: target.path } })
@@ -238,7 +239,8 @@ function inspectCallBindings(upstream, request) {
           kind = 'library_fb_instance'
           target = archive.identity
         } else {
-          if (!ast.functionBlocks.includes(fb.declaration) || fb.libraryName) return null
+          if (!ast.functionBlocks.includes(fb.declaration) || fb.libraryName ||
+              libraries?.reserved.has(type.name.toUpperCase())) return null
           const location = locate(fb.declaration.sourceSpan)
           if (!location || owners.get(location.path) !== fb.declaration) return null
           kind = 'fb_instance'
@@ -273,7 +275,7 @@ function inspectCallBindings(upstream, request) {
         return { kind: 'library_function', name: archive.identity.name, target: archive.identity,
           params, args: stripEnEno(node.arguments) }
       }
-      if (!ast.functions.includes(symbol.declaration)) return null
+      if (!ast.functions.includes(symbol.declaration) || libraries?.reserved.has(upper)) return null
       const target = locate(symbol.declaration.sourceSpan)
       if (!target || owners.get(target.path) !== symbol.declaration) return null
       const params = declaredCallParams(symbol.declaration.varBlocks,

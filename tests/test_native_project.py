@@ -692,7 +692,22 @@ def test_native_selected_library_function_and_fb(project: Path, monkeypatch: pyt
     wrong_version = find_references(str(project), "mcp-semantic-probe::McpProbeAdd")
     assert wrong_version["target"]["resolution"] != "resolved"
 
-    metadata["data"]["libraries"][0]["version"] = "1.0.0"
+    # Distinct active archives exporting the same function/FB are not unique
+    # bindings, even if the native registration chooses a first definition.
+    other = json.loads(file.read_text())
+    other["manifest"]["name"] = "mcp-semantic-other"
+    other["manifest"]["namespace"] = "mcp_other"
+    (pool / "other.stlib").write_text(json.dumps(other))
+    metadata["data"]["libraries"] = [
+        {"name": "mcp-semantic-probe", "version": "1.0.0"},
+        {"name": "mcp-semantic-other", "version": "1.0.0"},
+    ]
+    (project / "project.json").write_text(json.dumps(metadata))
+    collision = find_references(str(project), "mcp-semantic-probe::McpProbeAdd")
+    assert collision["target"]["resolution"] != "resolved"
+    assert not any(site["resolution"] == "resolved" for site in collision["references"])
+    (pool / "other.stlib").unlink()
+    metadata["data"]["libraries"] = [{"name": "mcp-semantic-probe", "version": "1.0.0"}]
     (project / "project.json").write_text(json.dumps(metadata))
     real_invoke = native_project.invoke_native
 

@@ -102,7 +102,7 @@ function prepareLibraries(upstream, refs, supplied) {
       throw new Error('Bundled semantic archive inventory changed during inspection')
     }
   }
-  return { archives: active.archives, unique, verify }
+  return { archives: active.archives, unique, reserved: new Set(names.keys()), verify }
 }
 
 // Project declarations may replace native library registrations. Remove all
