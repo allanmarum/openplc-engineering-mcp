@@ -262,7 +262,7 @@ def inspect_native_project(
     return result
 
 
-ScopedKind = Literal["fb_instance", "local_read", "local_write", "local_reference"]
+ScopedKind = Literal["fb_instance", "local_read", "local_write", "local_inout", "local_reference"]
 
 
 @dataclass(frozen=True)
@@ -379,7 +379,7 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
             if kind == "function":
                 sites.add(position)
                 continue
-            if kind not in {"fb_instance", "local_read", "local_write", "local_reference"}:
+            if kind not in {"fb_instance", "local_read", "local_write", "local_inout", "local_reference"}:
                 raise ToolError("Invalid native scoped reference kind")
             target_name = None
             if kind == "fb_instance":

@@ -61,7 +61,10 @@ function inspectCallBindings(upstream, request) {
   if (result.errors.length || !result.ast || !result.symbolTables) {
     return { status: 'analysis_errors', reason: 'STruC++ did not return an error-free analyzed source set', bindings: [] }
   }
-  const { ast, symbolTables } = result
+  const { ast, symbolTables, stdFunctionRegistry } = result
+  const { bindCallArguments, declaredCallParams, functionParamRequired, instanceCallParams } =
+    upstream('strucpp/dist/semantic/call-binding.js')
+  const { stripEnEno } = upstream('strucpp/dist/ast-utils.js')
   const byPath = new Map(expected.map(p => [p.path, p]))
   const declarations = [...ast.programs, ...ast.functions, ...ast.functionBlocks]
   // The compiler's symbol table can replace an existing declaration. Check
@@ -112,11 +115,11 @@ function inspectCallBindings(upstream, request) {
       if (!location || location.path !== path) return
       bindings.push({ kind, name, location, ...(target ? { target } : {}) })
     }
-    // Access roles are qualified only where the AST establishes them.
-    // In particular := inside a call could bind a VAR_IN_OUT parameter.
-    // Keep such argument expressions visible as role-incomplete references.
+    // Access roles require AST context or the native formal argument binder.
+    // Unqualified calls and reference/pointer formals stay role-incomplete.
     const roles = new Map()
     const statementCalls = new Set()
+    const resolvedCalls = new Map()
     const markRead = expression => {
       if (!expression) return
       compiler.walkAST(expression, node => {
@@ -128,6 +131,66 @@ function inspectCallBindings(upstream, request) {
         }
       })
     }
+    // Qualify a callee once before binding its actual arguments. Reuse the
+    // pinned compiler's argument binder and declaration/instance signature
+    // helpers rather than recreating IEC parameter ordering or EN/ENO rules.
+    const resolveCall = node => {
+      if (node.kind !== 'FunctionCallExpression' || node.instance ||
+          node.functionName.includes('.')) return null
+      const instance = local(node.functionName)
+      if (instance) {
+        const type = instance.declaration.type
+        if (!statementCalls.has(node) || instance.kind !== 'variable' ||
+            type.arrayDimensions || type.elementTypeName ||
+            type.isReference || type.referenceKind !== 'none' || type.inlineDefinition ||
+            symbolTables.lookupFunction(node.functionName)) return null
+        const fb = symbolTables.lookupFunctionBlock(type.name)
+        if (!fb || !ast.functionBlocks.includes(fb.declaration) ||
+            fb.declaration.extends || fb.declaration.implements?.length ||
+            fb.declaration.isAbstract || fb.libraryName) return null
+        const target = locate(fb.declaration.sourceSpan)
+        if (!target || owners.get(target.path) !== fb.declaration) return null
+        const signature = instanceCallParams([declaredCallParams(fb.declaration.varBlocks)])
+        const ownsEnEno = signature.params.some(p => p.name === 'EN' || p.name === 'ENO')
+        return { kind: 'fb_instance', name: instance.name, target: {
+          name: byPath.get(target.path).name, path: target.path,
+        }, params: signature.params, positionalParams: signature.positionalParams,
+        args: ownsEnEno ? node.arguments : stripEnEno(node.arguments) }
+      }
+      if (!node.resolvedType || scope.lookupLocal(node.functionName)) return null
+      // The native type checker binds standard functions/conversions before
+      // user-function signatures. A name collision is not proof of the latter.
+      const upper = node.functionName.toUpperCase()
+      if (stdFunctionRegistry.lookup(upper) || stdFunctionRegistry.resolveConversion(upper)) return null
+      const symbol = symbolTables.lookupFunction(node.functionName)
+      if (!symbol || !ast.functions.includes(symbol.declaration)) return null
+      const target = locate(symbol.declaration.sourceSpan)
+      if (!target || owners.get(target.path) !== symbol.declaration) return null
+      const params = declaredCallParams(symbol.declaration.varBlocks,
+        (decl, direction) => functionParamRequired(direction, decl.initialValue !== undefined))
+      return { kind: 'function', name: byPath.get(target.path).name,
+        params, args: stripEnEno(node.arguments) }
+    }
+    const qualifyArguments = (call, node) => {
+      const bound = bindCallArguments(call.params, call.args, node.sourceSpan, {
+        calleeLabel: call.name,
+        ...(call.positionalParams === undefined ? {} : { positionalParams: call.positionalParams }),
+      })
+      if (bound.diagnostics.length) return
+      bound.slots.forEach((arg, index) => {
+        if (!arg) return
+        const param = call.params[index]
+        if (!param || param.declaration.type.isReference ||
+            param.declaration.type.referenceKind !== 'none') return
+        if (param.direction === 'input') {
+          if (!arg.isOutput) markRead(arg.value)
+        } else if (bare(arg.value)) {
+          if (param.direction === 'output' && arg.isOutput) roles.set(arg.value, 'local_write')
+          if (param.direction === 'inout' && !arg.isOutput) roles.set(arg.value, 'local_inout')
+        }
+      })
+    }
+    // First qualify statement contexts and gather the owning call statements.
     for (const statement of owner.body) {
       compiler.walkAST(statement, node => {
         switch (node.kind) {
@@ -149,10 +212,13 @@ function inspectCallBindings(upstream, request) {
             markRead(node.end)
             markRead(node.step)
             break
-          case 'Argument':
-            if (node.isOutput && bare(node.value)) roles.set(node.value, 'local_write')
-            break
         }
+      })
+      compiler.walkAST(statement, node => {
+        const call = resolveCall(node)
+        if (!call) return
+        resolvedCalls.set(node, call)
+        qualifyArguments(call, node)
       })
       compiler.walkAST(statement, node => {
         if (bare(node) && node.resolvedType) {
@@ -165,35 +231,8 @@ function inspectCallBindings(upstream, request) {
           }
           return
         }
-        if (node.kind !== 'FunctionCallExpression' || node.instance ||
-            node.functionName.includes('.')) return
-        const instance = local(node.functionName)
-        if (instance) {
-          const type = instance.declaration.type
-          // Mirror only the bare instance case of the native analyzer's
-          // instanceCallSignature. Arrays, references, program instances,
-          // inherited and external/library FB types remain outside this proof.
-          if (!statementCalls.has(node) || instance.kind !== 'variable' ||
-              type.arrayDimensions || type.elementTypeName ||
-              type.isReference || type.referenceKind !== 'none' || type.inlineDefinition ||
-              symbolTables.lookupFunction(node.functionName)) return
-          const fb = symbolTables.lookupFunctionBlock(type.name)
-          if (!fb || !ast.functionBlocks.includes(fb.declaration) ||
-              fb.declaration.extends || fb.declaration.implements?.length ||
-              fb.declaration.isAbstract || fb.libraryName) return
-          const target = locate(fb.declaration.sourceSpan)
-          if (!target || owners.get(target.path) !== fb.declaration) return
-          add('fb_instance', instance.name, node, {
-            name: byPath.get(target.path).name, path: target.path,
-          })
-          return
-        }
-        if (!node.resolvedType || scope.lookupLocal(node.functionName)) return
-        const symbol = symbolTables.lookupFunction(node.functionName)
-        if (!symbol || !ast.functions.includes(symbol.declaration)) return
-        const target = locate(symbol.declaration.sourceSpan)
-        if (!target || owners.get(target.path) !== symbol.declaration) return
-        add('function', byPath.get(target.path).name, node)
+        const call = resolvedCalls.get(node)
+        if (call) add(call.kind, call.name, node, call.target)
       })
       if (bindings.length > limit) return unsupported('Native reference projection exceeds its result limit')
     }

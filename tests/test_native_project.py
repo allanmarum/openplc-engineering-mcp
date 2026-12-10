@@ -428,7 +428,7 @@ def test_native_fb_instance_and_scoped_variable_binding(project: Path) -> None:
     )["references"]
     ready = find_references(str(project), "main.ready")
     assert [(s["kind"], s["resolution"]) for s in ready["references"]] == [
-        ("read", "resolved"), ("unresolved", "unresolved"), ("write", "resolved"),
+        ("read", "resolved"), ("read", "resolved"), ("write", "resolved"),
     ], ready
     forward = get_dependencies(str(project), "main")
     reverse = get_dependencies(str(project), "DriveBlock")
@@ -471,3 +471,51 @@ def test_native_fb_binding_is_scoped_to_owning_declaration(project: Path) -> Non
             find_references(str(project), "main.driveUnit")["references"]] == [
         ("write", "resolved"), ("read", "resolved"),
     ]
+
+
+
+def test_native_formal_parameter_directions(project: Path) -> None:
+    blocks = project / "pous/function-blocks"
+    blocks.mkdir()
+    (blocks / "Adjuster.st").write_text(
+        "FUNCTION_BLOCK Adjuster\nVAR_INPUT\n    amount : INT;\nEND_VAR\n"
+        "VAR_IN_OUT\n    position : INT;\nEND_VAR\n"
+        "VAR_OUTPUT\n    outputValue : INT;\nEND_VAR\n"
+        "position := position + amount;\noutputValue := position;\nEND_FUNCTION_BLOCK\n"
+    )
+    functions = project / "pous/functions"
+    functions.mkdir()
+    (functions / "Increment.st").write_text(
+        "FUNCTION Increment : INT\nVAR_INPUT\n    value : INT;\nEND_VAR\n"
+        "Increment := value + 1;\nEND_FUNCTION\n"
+    )
+    main = project / "pous/programs/main.st"
+    main.write_text(
+        "PROGRAM main\nVAR\n    adjust : Adjuster;\n    delta : INT;\n"
+        "    targetPos : INT;\n    resultValue : INT;\nEND_VAR\n"
+        "adjust(delta, position := targetPos, outputValue => resultValue);\n"
+        "resultValue := Increment(delta);\n"
+        "resultValue := Increment(value := delta);\nEND_PROGRAM\n"
+    )
+    actual = find_references(str(project), "main.delta")
+    assert [(site["kind"], site["resolution"], site["line"], site["column"])
+            for site in actual["references"]] == [
+        ("read", "resolved", 1, 8), ("read", "resolved", 2, 26), ("read", "resolved", 3, 35),
+    ], actual
+    inout = find_references(str(project), "main.targetPos")
+    assert [(site["kind"], site["resolution"], site["line"], site["column"])
+            for site in inout["references"]] == [
+        ("read", "resolved", 1, 27), ("write", "resolved", 1, 27),
+    ], inout
+    assert all(any("VAR_IN_OUT" in note for note in site["notes"]) for site in inout["references"])
+    output = find_references(str(project), "main.resultValue")
+    assert [(site["kind"], site["resolution"]) for site in output["references"]] == [
+        ("write", "resolved"), ("write", "resolved"), ("write", "resolved"),
+    ], output
+    # The formal label is not an actual argument referring to a local.
+    main.write_text(main.read_text().replace("delta : INT;", "delta : INT;\n    value : INT;"))
+    labels = find_references(str(project), "main.value")
+    assert labels["references"] and all(site["resolution"] == "unresolved" for site in labels["references"])
+    main.write_text(main.read_text().replace("position := targetPos", "missing := targetPos"))
+    assert all(site["resolution"] != "resolved"
+               for site in find_references(str(project), "main.targetPos")["references"])

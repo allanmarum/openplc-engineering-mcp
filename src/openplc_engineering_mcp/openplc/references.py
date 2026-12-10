@@ -814,13 +814,15 @@ def _qualify_local_site(
                 site["notes"] = ["Native local declaration binding confirmed; access role is incomplete."]
                 return
             roles: dict[str, ReferenceKind] = {
-                "fb_instance": "call", "local_read": "read", "local_write": "write",
+                "fb_instance": "call", "local_read": "read", "local_write": "write", "local_inout": "write",
             }
             site["kind"] = roles[binding.kind]
             site["resolution"] = "resolved"
             site["notes"] = ["Confirmed: native STruC++ local declaration and access role."]
             if binding.kind == "fb_instance":
                 site["notes"].append(f'Native project FB type: "{binding.target}".')
+            if binding.kind == "local_inout":
+                site["notes"].append("Native VAR_IN_OUT binding permits both reading and writing this actual.")
             return
     site["notes"].append(
         "Candidate: scoped variable occurrence without qualified native binding and access role."
@@ -981,11 +983,12 @@ def find_references(
                     "line": line, "column": column, "node_id": None, "rung_id": None,
                     "scope": "body", "resolution": "unresolved", "notes": list(classification.notes),
                 }
-                _qualify_local_site(
-                    local_site, scoped_bindings.get((line, column), []),
-                    local_target[1], target_resolution, index,
-                )
+                matches = scoped_bindings.get((line, column), [])
+                _qualify_local_site(local_site, matches, local_target[1], target_resolution, index)
                 references.append(local_site)
+                if (local_site["resolution"] == "resolved" and len(matches) == 1
+                        and matches[0].kind == "local_inout"):
+                    references.append({**local_site, "kind": "read"})
                 continue
             site = _refine_textual_site(
                 pou_name=pou["name"],
