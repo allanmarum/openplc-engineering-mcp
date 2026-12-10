@@ -572,3 +572,49 @@ def test_native_configuration_global_and_gvl_bindings(project: Path) -> None:
     # A mismatched external must not be accepted just because its name matches.
     main.write_bytes(main.read_bytes().replace(b"Permit : BOOL", b"Permit : INT"))
     assert all(s["resolution"] != "resolved" for s in find_references(str(project), "Permit")["references"])
+
+
+
+def test_native_datatype_declaration_binding(project: Path) -> None:
+    main = project / "pous/programs/main.st"
+    main.write_text(
+        "PROGRAM main\nVAR\n    state : MotorState;\n"
+        "    history : ARRAY[0..1] OF MotorState;\nEND_VAR\n"
+        "state := Off;\nEND_PROGRAM\n"
+    )
+    functions = project / "pous/functions"
+    functions.mkdir()
+    (functions / "SelectState.st").write_text(
+        "FUNCTION SelectState : MotorState\nSelectState := Off;\nEND_FUNCTION\n"
+    )
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    result = find_references(str(project), "motorstate", symbol_kind="data_type")
+    confirmed = [s for s in result["references"] if s["resolution"] == "resolved"]
+    assert [(s["pou_name"], s["kind"], s["scope"], s["line"], s["column"])
+            for s in confirmed] == [
+        ("main", "type", "declaration", None, None),
+        ("SelectState", "type", "declaration", None, None),
+    ], result
+    for name in ("main", "SelectState"):
+        deps = get_dependencies(str(project), name)
+        sites = [e["site"] for e in deps["dependencies"] if e["target"] == "MotorState"]
+        assert sites == [s for s in confirmed if s["pou_name"] == name], deps
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    # A same-name reference in an invalid source set is not compiler proof.
+    main.write_text(main.read_text().replace("state := Off;", "state := ;"))
+    incomplete = find_references(str(project), "MotorState", symbol_kind="data_type")
+    assert incomplete["completeness"] == "partial"
+    assert not any(s["resolution"] == "resolved" for s in incomplete["references"])
+
+
+def test_native_datatype_rejects_mismatched_target(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(native_project, "invoke_native", lambda *args, **kwargs: {
+        "status": "analyzed", "reason": "probe", "bindings": [],
+        "typeBindings": [{"path": "pous/programs/main.st",
+                          "target": {"name": "Wrong", "path": "datatypes/MotorState.dt"}}],
+    })
+    evidence = native_project.inspect_native_call_sites(str(project))
+    assert evidence.snapshot is None
+    assert not evidence.types
+    assert evidence.status.startswith("incomplete")

@@ -279,6 +279,15 @@ class NativeScopedSite:
 
 
 @dataclass(frozen=True)
+class NativeTypeDependency:
+    """Native datatype declaration identity, not a body coordinate."""
+
+    path: str
+    target: str
+    target_path: str
+
+
+@dataclass(frozen=True)
 class NativeCallEvidence:
     """Qualified ST calls and scoped variables tied to one immutable snapshot."""
 
@@ -286,6 +295,7 @@ class NativeCallEvidence:
     sites: frozenset[tuple[str, int, int, str]]
     status: str
     scoped: tuple[NativeScopedSite, ...] = ()
+    types: tuple[NativeTypeDependency, ...] = ()
 
     def verify_current(self) -> None:
         if self.snapshot is not None:
@@ -354,8 +364,11 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
             "analyzed", "analysis_errors", "unsupported",
         } or not isinstance(result.get("reason"), str) or not isinstance(result.get("bindings"), list):
             raise ToolError("Invalid native call binding projection")
+        type_bindings = result.get("typeBindings", [])
+        if not isinstance(type_bindings, list) or len(type_bindings) > 10000:
+            raise ToolError("Invalid native datatype binding projection")
         if result["status"] != "analyzed":
-            if result["bindings"]:
+            if result["bindings"] or type_bindings:
                 raise ToolError("Incomplete native analysis returned call bindings")
             return NativeCallEvidence(None, frozenset(), result["status"] + ": " + result["reason"])
         sites: set[tuple[str, int, int, str]] = set()
@@ -410,7 +423,31 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
         ordered = tuple(sorted(
             scoped, key=lambda x: (x.path, x.line, x.column, x.kind, x.name, x.target or ""),
         ))
-        return NativeCallEvidence(snapshot, frozenset(sites), "analyzed: " + result["reason"], ordered)
+        types: set[NativeTypeDependency] = set()
+        for binding in type_bindings:
+            if not isinstance(binding, dict) or not isinstance(binding.get("path"), str):
+                raise ToolError("Invalid native datatype source identity")
+            source = Path(binding["path"])
+            target = binding.get("target")
+            if (
+                len(source.parts) < 3 or source.parts[0] != "pous" or source.parts[1] not in _FOLDERS
+                or source.suffix.lower() != ".st" or binding["path"] not in snapshot.files
+                or not isinstance(target, dict) or not isinstance(target.get("name"), str)
+                or not isinstance(target.get("path"), str)
+            ):
+                raise ToolError("Invalid native datatype reference identity")
+            target_path = Path(target["path"])
+            if (
+                target["path"] not in snapshot.files or len(target_path.parts) < 2
+                or target_path.parts[0] != "datatypes" or target_path.suffix.lower() != ".dt"
+                or target_path.stem != target["name"]
+            ):
+                raise ToolError("Invalid native datatype target identity")
+            types.add(NativeTypeDependency(binding["path"], target["name"], target["path"]))
+        return NativeCallEvidence(
+            snapshot, frozenset(sites), "analyzed: " + result["reason"], ordered,
+            tuple(sorted(types, key=lambda x: (x.path, x.target.casefold(), x.target_path))),
+        )
     except (ToolError, UnicodeError):
         return NativeCallEvidence(
             None, frozenset(), "incomplete: native call projection could not be verified",

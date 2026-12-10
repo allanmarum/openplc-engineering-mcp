@@ -734,6 +734,28 @@ def _native_scoped_sites(
     return [site for site in evidence.scoped if site.path == path]
 
 
+def _native_type_sites(
+    evidence: NativeCallEvidence, pou: PouInfo, content: str, target: str, index: SymbolIndex
+) -> list[ReferenceSite]:
+    if (
+        _candidates_for(index, target) != ["data_type"] or evidence.snapshot is None
+        or evidence.snapshot.files.get(pou["path"]) != content.encode("utf-8")
+    ):
+        return []
+    matches = [
+        item for item in evidence.types
+        if item.path == pou["path"] and _casefold_equal(item.target, target)
+    ]
+    if len(matches) != 1:
+        return []
+    return [{
+        "pou_name": pou["name"], "pou_language": pou["language"], "kind": "type",
+        "line": None, "column": None, "node_id": None, "rung_id": None,
+        "scope": "declaration", "resolution": "resolved",
+        "notes": [f'Confirmed: native STruC++ datatype declaration identity "{matches[0].target}".'],
+    }]
+
+
 def _native_global_sites(
     evidence: NativeCallEvidence, pou: PouInfo, content: str, target: str, index: SymbolIndex
 ) -> list[ReferenceSite]:
@@ -968,6 +990,9 @@ def find_references(
             and symbol_kind in (None, "global_variable") else []
         )
         references.extend(global_sites)
+        if (local_target is None and target_resolution == "resolved"
+                and symbol_kind in (None, "data_type")):
+            references.extend(_native_type_sites(call_evidence, pou, content, target_canonical, index))
         native_positions = {(site["line"], site["column"]) for site in instance_sites + global_sites}
 
         if language in ("ld", "fbd"):
@@ -1213,6 +1238,12 @@ def _dependency_edges_for_names(
         name = requested[target.casefold()]
         for site in _native_fb_sites(call_evidence, source, content, name, index):
             edges.append({"source": source["name"], "target": name, "kind": "call", "site": site})
+
+    # Native declaration dependencies include function return types, and
+    # retain exactly one declaration-level site per POU/type identity.
+    for name in sorted(names, key=str.casefold):
+        for site in _native_type_sites(call_evidence, source, content, name, index):
+            edges.append({"source": source["name"], "target": name, "kind": "type", "site": site})
 
     # The IEC interface is structural evidence even for graphical or hybrid bodies.
     # Match the declared type, not arbitrary identifiers in an array bound.

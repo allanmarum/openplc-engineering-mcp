@@ -113,7 +113,24 @@ function inspectCallBindings(upstream, request) {
     seen.add(declaration.name.toUpperCase())
   }
   if (owners.size !== expected.length) return unsupported('Native AST omitted persisted POUs')
+  // Establish project datatype identity from the native AST, not the
+  // spelling of a type in an interface or a compiler type annotation.
+  // Synthetic GVL/inline types and library types are not physical .dt files.
+  const typeNames = new Map()
+  for (const file of raw.dataTypeFiles) {
+    const name = file.relativePath.split('/').pop().replace(/\.dt$/i, '')
+    const matches = ast.types.filter(t => locate(t.sourceSpan)?.path === file.relativePath)
+    if (matches.length !== 1 || matches[0].inline || matches[0].library ||
+        matches[0].name.toUpperCase() !== name.toUpperCase() ||
+        ast.types.filter(t => t.name.toUpperCase() === name.toUpperCase()).length !== 1 ||
+        symbolTables.lookupType(name)?.declaration !== matches[0] ||
+        seen.has(name.toUpperCase()) || typeNames.has(name.toUpperCase())) {
+      return unsupported('Native datatype identity differs from persisted inventory')
+    }
+    typeNames.set(name.toUpperCase(), { name, path: file.relativePath, declaration: matches[0] })
+  }
   const bindings = []
+  const typeBindings = []
   const limit = 10000
   const persistedLines = new Map(raw.pouFiles.map(p => [p.relativePath, p.content.split('\n')]))
   // Use native lexical scopes and declaration identity, not type-name text
@@ -127,6 +144,29 @@ function inspectCallBindings(upstream, request) {
         ? symbolTables.getFunctionScope(owner.name)
         : symbolTables.getFBScope(owner.name)
     if (!scope) return unsupported('Native lexical scope is unavailable')
+    // References in declared variables, inline array element types and the
+    // Function return signature. These are declaration-level navigation:
+    // no invented body coordinates or editable token spans.
+    const referenced = new Map()
+    const recordType = (type, declaration, name) => {
+      if (!type || type.inlineDefinition || type.isReference ||
+          type.referenceKind !== 'none' || type.elementReferenceChain?.length) return
+      const typeName = type.elementTypeName || type.name
+      const target = typeNames.get(typeName.toUpperCase())
+      const location = locate(type.sourceSpan)
+      if (!target || !location || location.path !== path ||
+          symbolTables.lookupType(typeName)?.declaration !== target.declaration) return
+      if (declaration && scope.lookupLocal(name)?.declaration !== declaration) return
+      referenced.set(target.path, { path, target: { name: target.name, path: target.path } })
+    }
+    for (const block of owner.varBlocks) {
+      for (const declaration of block.declarations) {
+        for (const name of declaration.names) recordType(declaration.type, declaration, name)
+      }
+    }
+    if (owner.kind === 'FunctionDeclaration') recordType(owner.returnType, null, null)
+    typeBindings.push(...referenced.values())
+    if (typeBindings.length > limit) return unsupported('Native datatype projection exceeds its result limit')
     const ownDeclarations = new Set(owner.varBlocks
       .filter(block => !['VAR_GLOBAL', 'VAR_EXTERNAL'].includes(block.blockType))
       .flatMap(block => block.declarations))
@@ -284,7 +324,7 @@ function inspectCallBindings(upstream, request) {
       if (bindings.length > limit) return unsupported('Native reference projection exceeds its result limit')
     }
   }
-  return { status: 'analyzed', reason: 'Scoped project calls and variable references in an error-free ST source set', bindings }
+  return { status: 'analyzed', reason: 'Scoped project calls, datatype and variable references in an error-free ST source set', bindings, typeBindings }
 }
 
 // The optional whole-project probe retains the existing native AST search
