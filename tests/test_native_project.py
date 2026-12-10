@@ -549,7 +549,7 @@ def test_native_configuration_global_and_gvl_bindings(project: Path) -> None:
     global_ref = find_references(str(project), "Permit", symbol_kind="global_variable")
     sites = [s for s in global_ref["references"] if s["pou_name"] == "main"]
     assert [(s["kind"], s["resolution"], s["line"], s["column"]) for s in sites] == [
-        ("write", "resolved", 1, 1), ("read", "resolved", 2, 15),
+        ("write", "resolved", 1, 1), ("read", "resolved", 2, 16),
     ], global_ref
     assert all(s["resolution"] != "resolved" for s in global_ref["references"] if s["pou_name"] == "Other")
     member = find_references(str(project), "Plant.Ready")
@@ -563,6 +563,11 @@ def test_native_configuration_global_and_gvl_bindings(project: Path) -> None:
             expected, key=lambda s: (s["kind"], s["line"] or 0),
         )
     assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    # Noncontiguous access remains unqualified, without invalidating unrelated proof.
+    main.write_bytes(main.read_bytes().replace(b"pLaNt.rEaDy", b"Plant . Ready"))
+    assert any(s["resolution"] == "resolved"
+               for s in find_references(str(project), "Permit")["references"])
 
     # A mismatched external must not be accepted just because its name matches.
     main.write_bytes(main.read_bytes().replace(b"Permit : BOOL", b"Permit : INT"))

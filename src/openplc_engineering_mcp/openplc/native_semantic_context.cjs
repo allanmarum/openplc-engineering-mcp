@@ -42,7 +42,9 @@ function prepareContext(upstream, schemas, resource, lists, expected) {
       !tasks.every(t => typeof t.interval === 'string' && /^[A-Za-z0-9_#%+.: -]*$/.test(t.interval)) ||
       !execution.program_instances.every(i => identifier(i.name) && identifier(i.program) &&
         (!i.task || identifier(i.task))) ||
-      !unique(tasks.map(t => t.name)) || !unique(instances.map(i => i.name))) {
+      !unique(tasks.map(t => t.name)) || !unique(instances.map(i => i.name)) ||
+      instances.some(i => (i.task && !tasks.some(t => t.name === i.task)) ||
+        !expected.some(p => p.kind === 'program' && upper(p.name) === upper(i.program)))) {
     return unsupported('Complex or ambiguous execution configuration')
   }
   const parseVariables = upstream('./src/frontend/utils/generate-iec-string-to-variables')
@@ -85,6 +87,9 @@ function prepareContext(upstream, schemas, resource, lists, expected) {
     .generateDataTypes(ir))
   const generatedConfig = chunks(upstream('./src/backend/shared/transpilers/st-transpiler/emit/configuration')
     .generateConfigurations(ir))
+  const generatedBytes = Buffer.byteLength(generatedTypes) + Buffer.byteLength(generatedConfig) +
+    [...prefixByPath.values()].reduce((total, entry) => total + Buffer.byteLength(entry.text), 0)
+  if (generatedBytes > 1024 * 1024) return unsupported('Generated semantic context exceeds the size limit')
   return { globals, gvls: nonempty, prefixByPath, generatedTypes, generatedConfig,
     expectedGlobals: new Map(ir.configuration.globalVariables.map(v => [upper(v.name), v])),
     typeName: globalVariableListTypeName }
@@ -100,6 +105,10 @@ function validateContext(context, result) {
   const unsupported = reason => ({ unsupported: reason })
   if (!projectModel || ast.configurations.length !== 1 || ast.globalVarBlocks.length ||
       projectModel.configurations.length !== 1) return unsupported('Native configuration identity mismatch')
+  const names = [...ast.types.map(t => t.name), ...ast.interfaces.map(t => t.name),
+    ...ast.programs.map(p => p.name), ...ast.functions.map(p => p.name),
+    ...ast.functionBlocks.map(p => p.name), ...context.expectedGlobals.keys()]
+  if (!unique(names)) return unsupported('Native configuration or type identity collision')
   const vars = projectModel.configurations[0].globalVars
   if (vars.length !== context.expectedGlobals.size || !unique(vars.map(v => v.name)) ||
       vars.some(v => {

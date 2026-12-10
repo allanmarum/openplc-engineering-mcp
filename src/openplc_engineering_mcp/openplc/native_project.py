@@ -361,6 +361,7 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
         sites: set[tuple[str, int, int, str]] = set()
         scoped: set[NativeScopedSite] = set()
         coordinates: dict[str, _BodyCoordinates] = {}
+        global_kinds = {"global_read", "global_write", "global_inout"}
         for binding in result["bindings"]:
             if not isinstance(binding, dict) or not isinstance(binding.get("name"), str):
                 raise ToolError("Invalid native call binding")
@@ -372,7 +373,6 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
             path = location["path"]
             name = binding["name"]
             kind = binding.get("kind")
-            global_kinds = {"global_read", "global_write", "global_inout"}
             if not name or not (name.isidentifier() or (
                 kind in global_kinds and len(name.split(".")) == 2
                 and all(part.isidentifier() for part in name.split("."))

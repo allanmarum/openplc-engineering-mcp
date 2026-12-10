@@ -115,6 +115,7 @@ function inspectCallBindings(upstream, request) {
   if (owners.size !== expected.length) return unsupported('Native AST omitted persisted POUs')
   const bindings = []
   const limit = 10000
+  const persistedLines = new Map(raw.pouFiles.map(p => [p.relativePath, p.content.split('\n')]))
   // Use native lexical scopes and declaration identity, not type-name text
   // alone. Do not infer the binding of inherited members or methods.
   for (const [path, owner] of owners) {
@@ -144,6 +145,13 @@ function inspectCallBindings(upstream, request) {
     const add = (kind, name, node, target) => {
       const location = locate(node.sourceSpan)
       if (!location || location.path !== path) return
+      // Only contiguous GVL names are projected in this increment. A valid
+      // but differently spaced access must not invalidate unrelated evidence.
+      if (kind.startsWith('global_') && name.includes('.')) {
+        const line = persistedLines.get(path)?.[location.line - 1]
+        if (line?.slice(location.column - 1, location.column - 1 + name.length).toUpperCase() !==
+            name.toUpperCase()) return
+      }
       bindings.push({ kind, name, location, ...(target ? { target } : {}) })
     }
     // Access roles require AST context or the native formal argument binder.

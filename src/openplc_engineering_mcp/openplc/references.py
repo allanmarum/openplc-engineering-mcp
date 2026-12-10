@@ -890,7 +890,7 @@ def find_references(
         raise ToolError('pou_name is required when direction is "outgoing" or "both"')
 
     limitations: list[str] = [
-        "Scoped ST calls and local variable references use native semantic evidence; "
+        "Scoped ST calls and variable references use native semantic evidence; "
         "other sites are candidates.",
         "Python and C++ dynamic references are classified unsupported/unresolved.",
         "Library-provided symbols without installed .stlib signatures resolve only when the "
@@ -1006,7 +1006,9 @@ def find_references(
         scoped_bindings: dict[tuple[int, int], list[NativeScopedSite]] = {}
         if local_target is not None:
             for binding in _native_scoped_sites(call_evidence, pou["path"], content):
-                if _casefold_equal(binding.name, local_target[1]):
+                if (binding.kind == "fb_instance" or binding.kind.startswith("local_")) and (
+                    _casefold_equal(binding.name, local_target[1])
+                ):
                     scoped_bindings.setdefault((binding.line, binding.column), []).append(binding)
         for start, end, matched_text in _scan_target_occurrences(body_text, scan_name, scan_canonical):
             line, column = _offset_to_line_col(body_text, start)
