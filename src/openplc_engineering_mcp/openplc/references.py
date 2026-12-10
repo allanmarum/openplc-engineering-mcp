@@ -747,7 +747,7 @@ def _native_global_sites(
             continue
         read: ReferenceKind = "qualified_read" if "." in target else "read"
         write: ReferenceKind = "qualified_write" if "." in target else "write"
-        roles = [read] if binding.kind == "global_read" else (
+        roles: list[ReferenceKind] = [read] if binding.kind == "global_read" else (
             [write] if binding.kind == "global_write" else [read, write]
         )
         notes = ["Confirmed: native VAR_EXTERNAL binding to a unique configuration global or GVL member."]
