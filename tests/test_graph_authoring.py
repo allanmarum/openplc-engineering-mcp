@@ -16,6 +16,7 @@ from openplc_engineering_mcp.openplc.lifecycle import create_project
 from openplc_engineering_mcp.openplc.pou_lifecycle import create_pou
 from openplc_engineering_mcp.openplc.pou_source import split_source
 from openplc_engineering_mcp.openplc.pous import read_pou, update_pou
+from openplc_engineering_mcp.openplc.references import find_references, get_dependencies
 
 DECLARATIONS = """VAR
     enable : BOOL;
@@ -146,3 +147,98 @@ def test_public_native_timer_graph_compiles(
     )
     result = compile_project(str(project))
     assert result["success"], result
+
+
+
+@pytest.mark.parametrize(("language", "spec"), [("ld", LD), ("fbd", FBD)])
+def test_native_graph_block_and_formal_pin_navigation(project: Path, language: str, spec: dict) -> None:
+    create_pou(
+        str(project), "Demo", "program", language, True,
+        declarations_text=DECLARATIONS, graph_spec=spec,
+    )
+    path = project / f"pous/programs/Demo.{language}"
+    envelope = split_source(path.read_text(), "program", "Demo", language)
+    body = json.loads(envelope.body)
+    rung = body["rungs"][0] if language == "ld" else body["rung"]
+    block = next(node for node in rung["nodes"] if node["type"] == "block")
+    node_id = block["id"]
+
+    def refs(target: str, kind: str | None = None) -> list:
+        result = find_references(
+            str(project), target, symbol_kind=kind, direction="outgoing", pou_name="Demo",
+        )
+        return result["references"]
+
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    timer = refs("TON", "builtin_function_block")
+    assert [(s["kind"], s["resolution"], s["node_id"]) for s in timer] == [
+        ("call", "resolved", node_id),
+    ], timer
+    instance = refs("Demo.timer")
+    assert [(s["kind"], s["resolution"], s["node_id"]) for s in instance] == [
+        ("instantiate", "resolved", node_id),
+    ], instance
+    for target, role in (("Demo.delayValue", "read"), ("Demo.elapsed", "write")):
+        actual = refs(target)
+        assert any(s["kind"] == role and s["resolution"] == "resolved" for s in actual), actual
+        if language == "ld":
+            assert any(s["node_id"] == node_id and s["resolution"] == "resolved" for s in actual), actual
+    deps = get_dependencies(str(project), "Demo")
+    assert [edge["site"] for edge in deps["dependencies"]
+            if edge["target"] == "TON" and edge["kind"] == "call"] == timer
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    # Reuse the native-built placed variant with an identical project
+    # interface. The cached type is not proof: the actual ST declaration is.
+    blocks = project / "pous/function-blocks"
+    blocks.mkdir()
+    (blocks / "TimerProbe.st").write_text(
+        "FUNCTION_BLOCK TimerProbe\nVAR_INPUT\n    IN : BOOL;\n    PT : TIME;\nEND_VAR\n"
+        "VAR_OUTPUT\n    Q : BOOL;\n    ET : TIME;\nEND_VAR\n"
+        "Q := IN;\nET := PT;\nEND_FUNCTION_BLOCK\n"
+    )
+    block["data"]["variant"]["name"] = "TimerProbe"
+    block["data"]["variable"]["type"]["value"] = "TimerProbe"
+    declarations = envelope.declarations.replace(": TON;", ": TimerProbe;")
+
+    def publish_body() -> None:
+        path.write_text(envelope.documentation + envelope.header + declarations
+                        + "\n\n" + json.dumps(body) + "\n" + envelope.terminal)
+
+    publish_body()
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    calls = refs("TimerProbe")
+    assert [(s["kind"], s["resolution"], s["node_id"]) for s in calls] == [
+        ("call", "resolved", node_id),
+    ], calls
+    for pin, role in (("IN", "qualified_write"), ("PT", "qualified_write"),
+                      ("Q", "qualified_read"), ("ET", "qualified_read")):
+        sites = refs(f"TimerProbe.{pin}")
+        assert [(s["kind"], s["resolution"], s["node_id"]) for s in sites] == [
+            (role, "resolved", node_id),
+        ], sites
+        assert sites[0]["line"] is None and sites[0]["scope"] == "graph"
+    deps = get_dependencies(str(project), "Demo")
+    reverse = get_dependencies(str(project), "TimerProbe")
+    for edges in (deps["dependencies"], reverse["reverse_dependencies"]):
+        assert [e["site"] for e in edges if e["source"] == "Demo"
+                and e["target"] == "TimerProbe" and e["kind"] == "call"] == calls
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    # A stale association cannot qualify its formal, even if the remaining
+    # block signature and scoped instance are still valid.
+    if language == "ld":
+        conn = next(c for c in block["data"]["connectedVariables"] if c["handleId"] == "PT")
+        conn["type"] = "output"
+    else:
+        edge = next(e for e in rung["edges"] if e["target"] == node_id and e["targetHandle"] == "PT")
+        edge["sourceHandle"] = "unknown"
+    publish_body()
+    assert not any(s["resolution"] == "resolved" for s in refs("TimerProbe.PT"))
+    assert any(s["resolution"] == "resolved" for s in refs("TimerProbe"))
+
+    pin = next(v for v in block["data"]["variant"]["variables"] if v["name"] == "PT")
+    pin["type"]["value"] = "INT"
+    publish_body()
+    assert not any(s["resolution"] == "resolved" for s in refs("TimerProbe"))
+    assert not any(s["resolution"] == "resolved" for s in refs("Demo.timer"))

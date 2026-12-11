@@ -726,10 +726,10 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
             ) or not isinstance(block.get("pins"), list):
                 raise ToolError("Invalid native graph block identity")
             path, rung_id, node_id = block["path"], block["rungId"], block["nodeId"]
-            key = (path, rung_id, node_id)
-            if key in block_keys:
+            block_key = (path, rung_id, node_id)
+            if block_key in block_keys:
                 raise ToolError("Duplicate native graph block binding")
-            block_keys.add(key)
+            block_keys.add(block_key)
             node = graph_node(path, rung_id, node_id)
             data = node.get("data", {})
             variant = data.get("variant", {})
@@ -828,7 +828,9 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                             raise ToolError("Invalid native ladder rail anchor")
                     elif (
                         not path.lower().endswith(".fbd")
-                        or peer.get("type") != ("input-variable" if direction == "input" else "output-variable")
+                        or peer.get("type") != (
+                            "input-variable" if direction == "input" else "output-variable"
+                        )
                         or not same_name(peer.get("data", {}).get("variable", {}).get("name"), actual)
                     ):
                         raise ToolError("Native graph wire differs from persisted variable endpoint")

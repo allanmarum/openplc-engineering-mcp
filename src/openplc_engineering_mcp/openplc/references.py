@@ -1165,7 +1165,7 @@ def find_references(
                 for item in call_evidence.members
             )
             graph_member = member_kind == "local_variable" and any(
-                item.path == pou["path"] and item.target_path == target_path
+                item.path == pou["path"] and item.target_kind == "pou" and item.target_path == target_path
                 and any(_casefold_equal(f"{item.target}.{pin.name}", target_canonical)
                         and not pin.result for pin in item.pins)
                 for item in call_evidence.graph_blocks
@@ -1482,8 +1482,10 @@ def _dependency_edges_for_names(
             graph_positions = {(site["rung_id"], site["node_id"], site["kind"]) for site in native_graph}
             edges = [
                 edge for edge in edges
-                if not (_casefold_equal(edge["target"], name)
-                        and (edge["site"]["rung_id"], edge["site"]["node_id"], edge["kind"]) in graph_positions)
+                if not (
+                    _casefold_equal(edge["target"], name)
+                    and (edge["site"]["rung_id"], edge["site"]["node_id"], edge["kind"]) in graph_positions
+                )
             ]
             edges.extend({"source": source["name"], "target": name, "kind": site["kind"], "site": site}
                          for site in native_graph)

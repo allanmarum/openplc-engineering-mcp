@@ -100,8 +100,7 @@ function inspectCallBindings(upstream, request) {
   // A concrete library block in a graph needs the same native bundled
   // archive context as the Editor build. Keep the existing ST-only path.
   const graphNeedsLibraries = [...graphContext.models.values()].some(model =>
-    model.rungs.some(rung => rung.nodes.some(node => node.type === 'block' &&
-      !expected.some(p => p.name.toUpperCase() === node.data?.variant?.name?.toUpperCase?.()))))
+    model.rungs.some(rung => rung.nodes.some(node => node.type === 'block')))
   const libraries = prepareLibraries(upstream, refs, libraryArchives, graphNeedsLibraries)
   if (libraries?.unsupported) return unsupported(libraries.unsupported)
   const { compiler, result, locate } = analyzeSources(

@@ -78,6 +78,7 @@ function blockBindings(upstream, model, path, owner, scope, ctx) {
       if (node.type !== 'block' || !identifier(variant?.name) ||
           !['function-block', 'function'].includes(variant.type) ||
           data.executionControl || variant.extensible || !Array.isArray(variant.variables) ||
+          variant.variables.length > 128 ||
           !Array.isArray(data.handles) || !unique(data.handles.map(h => h?.id))) continue
       const fb = variant.type === 'function-block'
       const name = variant.name, key = upper(name)
@@ -122,7 +123,7 @@ function blockBindings(upstream, model, path, owner, scope, ctx) {
         target = builtin ? entry.identity.name : entry.identity.library + '::' + entry.identity.name
         targetKind = builtin ? 'builtin_function_block' : 'library_function_block'
       } else continue
-      if (!nativePins) continue
+      if (!nativePins || nativePins.length > 128) continue
       const params = declaredCallParams(declaration.varBlocks)
       const pins = nativePins.filter(p => direction(p.class))
       if (!unique(params.map(p => p.name)) || params.length !== pins.length ||
@@ -144,6 +145,12 @@ function blockBindings(upstream, model, path, owner, scope, ctx) {
         expectedPins.push({ name: 'OUT', direction: 'output', type: declaration.returnType.name, result: true })
       }
       const cachedPins = variant.variables.filter(v => direction(v?.class))
+      if (ld && ['input', 'output'].some(dir => {
+        const first = cachedPins.find(p => direction(p.class) === dir)?.name
+        const handles = dir === 'input' ? data.inputHandles : data.outputHandles
+        const connector = dir === 'input' ? data.inputConnector : data.outputConnector
+        return first && (handles?.[0]?.id !== first || connector?.id !== first)
+      })) continue
       if (!expectedPins.length || !unique(expectedPins.map(p => upper(p.name))) ||
           cachedPins.length !== expectedPins.length ||
           !unique(cachedPins.map(p => upper(p.name))) ||
