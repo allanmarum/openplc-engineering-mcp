@@ -835,6 +835,68 @@ def _native_member_sites(
     return sites
 
 
+def _native_graph_sites(
+    evidence: NativeCallEvidence, pou: PouInfo, content: str, target: str,
+    kind: str, index: SymbolIndex, target_path: str | None = None,
+) -> list[ReferenceSite]:
+    """Resolve graph calls, instances and formal/actual pin roles from one snapshot."""
+    if evidence.snapshot is None or evidence.snapshot.files.get(pou["path"]) != content.encode("utf-8"):
+        return []
+    sites: list[ReferenceSite] = []
+
+    def add(node: str, rung: str, role: ReferenceKind, notes: list[str]) -> None:
+        site: ReferenceSite = {
+            "pou_name": pou["name"], "pou_language": pou["language"], "kind": role,
+            "line": None, "column": None, "node_id": node, "rung_id": rung,
+            "scope": "graph", "resolution": "resolved", "notes": notes,
+        }
+        if site not in sites:
+            sites.append(site)
+
+    local = kind == "local_variable" and target_path == pou["path"]
+    local_name = target.rsplit(".", 1)[-1]
+    if local:
+        for binding in evidence.graph:
+            if binding.path == pou["path"] and _casefold_equal(binding.name, local_name):
+                add(binding.node_id, binding.rung_id, binding.role, [
+                    "Confirmed: native scoped declaration and Editor variable reference.",
+                    "Graph node denotes potential access, not runtime execution.",
+                ])
+    for block in evidence.graph_blocks:
+        if block.path != pou["path"]:
+            continue
+        if kind == block.target_kind and _casefold_equal(block.target, target) and (
+            kind == "library_function_block" or _candidates_for(index, target) == [kind]
+        ):
+            add(block.node_id, block.rung_id, "call", [
+                f'Confirmed: native graphical block declaration "{block.target}".',
+                "The block node is a potential call site, not proof of execution.",
+            ])
+        if local and block.instance is not None and _casefold_equal(block.instance, local_name):
+            add(block.node_id, block.rung_id, "instantiate", [
+                f'Confirmed: native scoped FB instance of "{block.target}".',
+                "The node identifies the declared instance, not runtime state.",
+            ])
+        for pin in block.pins:
+            association = f'Native {pin.anchor} association for "{block.target}.{pin.name}".'
+            if (local and pin.anchor == "connected" and pin.actual is not None
+                    and _casefold_equal(pin.actual, local_name)):
+                add(block.node_id, block.rung_id, "read" if pin.direction == "input" else "write", [
+                    "Confirmed: native scoped connected-variable identity.", association,
+                ])
+            if (
+                kind == "local_variable" and block.target_kind == "pou" and not pin.result
+                and target_path == block.target_path
+                and _casefold_equal(target, f"{block.target}.{pin.name}")
+            ):
+                add(block.node_id, block.rung_id,
+                    "qualified_write" if pin.direction == "input" else "qualified_read", [
+                        "Confirmed: native formal declaration and graphical pin identity.", association,
+                        "The formal role describes potential transfer, not runtime execution.",
+                    ])
+    return sites
+
+
 def _native_global_sites(
     evidence: NativeCallEvidence, pou: PouInfo, content: str, target: str, index: SymbolIndex
 ) -> list[ReferenceSite]:
@@ -1096,12 +1158,19 @@ def find_references(
         if member_only:
             member_kind = "data_type_member" if structure_query else "local_variable"
             target_path = local_target[0]["path"] if local_target is not None else None
-            if target_resolution != "resolved" or not any(
+            textual_member = any(
                 item.path == pou["path"] and item.target_kind == member_kind
                 and _casefold_equal(item.target, target_canonical)
                 and (target_path is None or item.target_path == target_path)
                 for item in call_evidence.members
-            ):
+            )
+            graph_member = member_kind == "local_variable" and any(
+                item.path == pou["path"] and item.target_path == target_path
+                and any(_casefold_equal(f"{item.target}.{pin.name}", target_canonical)
+                        and not pin.result for pin in item.pins)
+                for item in call_evidence.graph_blocks
+            )
+            if target_resolution != "resolved" or not (textual_member or graph_member):
                 continue
             try:
                 content = read_pou(project_path, pou["name"])["content"]
@@ -1110,6 +1179,9 @@ def find_references(
                 continue
             references.extend(_native_member_sites(
                 call_evidence, pou, content, target_canonical, member_kind, target_path,
+            ))
+            references.extend(_native_graph_sites(
+                call_evidence, pou, content, target_canonical, member_kind, index, target_path,
             ))
             continue
         try:
@@ -1142,6 +1214,10 @@ def find_references(
         references.extend(library_sites)
         # A qualified archive callable is not a lexical last-segment search.
         if "::" in target_case:
+            if target_resolution == "resolved" and len(library_targets) == 1:
+                references.extend(_native_graph_sites(
+                    call_evidence, pou, content, target_canonical, library_targets[0].kind, index,
+                ))
             continue
         if local_target is not None and target_resolution == "resolved":
             references.extend(_native_member_sites(
@@ -1166,29 +1242,27 @@ def find_references(
                 local_names=local_names,
                 symbol_kind=symbol_kind if local_target is None else None,
             )
+            native_kind = "local_variable" if local_target is not None else (
+                candidates[0] if len(candidates) == 1 else "unknown"
+            )
+            qualified_graph = (
+                _native_graph_sites(
+                    call_evidence, pou, content, target_canonical, native_kind, index,
+                    local_target[0]["path"] if local_target is not None else None,
+                )
+                if target_resolution == "resolved" else []
+            )
+            positions = {(site["rung_id"], site["node_id"], site["kind"]) for site in qualified_graph}
+            references.extend(qualified_graph)
             for site in graph_sites:
                 if local_target is not None:
                     _qualify_local_site(site, [], local_target[1], target_resolution, index)
-                    if (target_resolution == "resolved" and call_evidence.snapshot is not None
-                            and call_evidence.snapshot.files.get(pou["path"]) == content.encode("utf-8")):
-                        graph_matches = [
-                            binding for binding in call_evidence.graph
-                            if binding.path == pou["path"] and binding.node_id == site["node_id"]
-                            and binding.rung_id == site["rung_id"]
-                            and _casefold_equal(binding.name, local_target[1])
-                        ]
-                        if len(graph_matches) == 1:
-                            site["kind"] = graph_matches[0].role
-                            site["resolution"] = "resolved"
-                            site["notes"] = [
-                                "Confirmed: native scoped declaration and Editor variable reference.",
-                                "Graph node denotes potential access, not runtime execution.",
-                            ]
                 else:
                     if target_resolution == "ambiguous":
                         site["resolution"] = "ambiguous"
                     _qualify_body_site(site, pou["path"], content, target_canonical, index, call_evidence)
-            references.extend(graph_sites)
+                if (site["rung_id"], site["node_id"], site["kind"]) not in positions:
+                    references.append(site)
             continue
 
         try:
@@ -1389,6 +1463,30 @@ def _dependency_edges_for_names(
             edges.append(
                 {"source": source["name"], "target": name, "kind": site["kind"], "site": site}
             )
+
+    # Use the same qualified graphical call sites for forward and reverse
+    # dependencies. Only replace matching candidates at the exact rung/node.
+    if language in ("ld", "fbd"):
+        for name in sorted(names, key=str.casefold):
+            categories = _candidates_for(index, name)
+            if len(categories) == 1:
+                graph_kind = categories[0]
+            elif any(_casefold_equal(item.qualified_name, name) and item.kind == "library_function_block"
+                     for item in call_evidence.libraries):
+                graph_kind = "library_function_block"
+            else:
+                continue
+            if graph_kind not in ("pou", "builtin_function_block", "library_function_block"):
+                continue
+            native_graph = _native_graph_sites(call_evidence, source, content, name, graph_kind, index)
+            graph_positions = {(site["rung_id"], site["node_id"], site["kind"]) for site in native_graph}
+            edges = [
+                edge for edge in edges
+                if not (_casefold_equal(edge["target"], name)
+                        and (edge["site"]["rung_id"], edge["site"]["node_id"], edge["kind"]) in graph_positions)
+            ]
+            edges.extend({"source": source["name"], "target": name, "kind": site["kind"], "site": site}
+                         for site in native_graph)
 
     # Native global sites are authoritative for the exact identity/coordinate.
     # Replace lexical candidates at the same coordinate, preserving other
@@ -1593,6 +1691,7 @@ def get_dependencies(project_path: str, pou_name: str) -> GetDependenciesResult:
                 site["line"],
                 site["column"],
                 site["node_id"],
+                site["rung_id"],
                 site["scope"],
             )
             if key in seen:

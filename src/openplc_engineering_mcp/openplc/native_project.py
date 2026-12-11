@@ -332,6 +332,30 @@ class NativeGraphSite:
 
 
 @dataclass(frozen=True)
+class NativeGraphPin:
+    name: str
+    direction: Literal["input", "output"]
+    anchor: Literal["connected", "wired", "rail"]
+    actual: str | None
+    proof: str
+    result: bool
+
+
+@dataclass(frozen=True)
+class NativeGraphBlock:
+    """Verified callable identity and the persisted associations of one block node."""
+
+    path: str
+    node_id: str
+    rung_id: str
+    target: str
+    target_kind: Literal["pou", "builtin_function_block", "library_function_block"]
+    target_path: str | None
+    instance: str | None
+    pins: tuple[NativeGraphPin, ...]
+
+
+@dataclass(frozen=True)
 class NativeCallEvidence:
     """Qualified ST calls and scoped variables tied to one immutable snapshot."""
 
@@ -344,6 +368,7 @@ class NativeCallEvidence:
     pool: LibraryPool | None = None
     members: tuple[NativeMemberSite, ...] = ()
     graph: tuple[NativeGraphSite, ...] = ()
+    graph_blocks: tuple[NativeGraphBlock, ...] = ()
 
     def verify_current(self) -> None:
         if self.snapshot is not None:
@@ -439,8 +464,12 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
         graph_bindings = result.get("graphBindings", [])
         if not isinstance(graph_bindings, list) or len(graph_bindings) > 10000:
             raise ToolError("Invalid native graph binding projection")
+        graph_blocks = result.get("graphBlocks", [])
+        if not isinstance(graph_blocks, list) or len(graph_bindings) + len(graph_blocks) > 10000:
+            raise ToolError("Invalid native graph block projection")
         if result["status"] != "analyzed":
-            if result["bindings"] or type_bindings or library_symbols or member_bindings or graph_bindings:
+            if (result["bindings"] or type_bindings or library_symbols or member_bindings
+                    or graph_bindings or graph_blocks):
                 raise ToolError("Incomplete native analysis returned call bindings")
             return NativeCallEvidence(None, frozenset(), result["status"] + ": " + result["reason"])
         allowed = {
@@ -621,23 +650,17 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                 cast(Literal["read", "write", "inout"], role),
                 cast(Literal["named_argument", "positional_call", "member_root"], anchor),
             ))
-        # Recheck the node/rung anchor against exact captured graphical
-        # bytes, independent of any UI label normalization.
+        # Recheck every persisted node/rung/pin/edge anchor against the
+        # exact captured bytes, independently of native UI normalization.
         graph_sites: set[NativeGraphSite] = set()
         graph_nodes: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
-        for binding in graph_bindings:
-            if not isinstance(binding, dict) or not all(
-                isinstance(binding.get(key), str) and binding[key]
-                for key in ("path", "name", "nodeId", "rungId", "role")
-            ):
-                raise ToolError("Invalid native graph reference identity")
-            path = binding["path"]
+        graph_rungs: dict[str, dict[str, dict[str, Any]]] = {}
+
+        def graph_node(path: str, rung_id: str, node_id: str) -> dict[str, Any]:
             source = Path(path)
-            role, name = binding["role"], binding["name"]
             if (
                 len(source.parts) < 3 or source.parts[0] != "pous" or source.parts[1] not in _FOLDERS
                 or source.suffix.lower() not in (".ld", ".fbd") or path not in snapshot.files
-                or role not in ("read", "write") or not name.isidentifier()
             ):
                 raise ToolError("Invalid native graph reference source")
             if path not in graph_nodes:
@@ -650,26 +673,174 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                     raise ToolError("Invalid native graph body identity")
                 rungs = body["rungs"] if language == "ld" else [body["rung"]]
                 nodes: dict[tuple[str, str], dict[str, Any]] = {}
+                indexed_rungs: dict[str, dict[str, Any]] = {}
                 for rung in rungs:
-                    rung_id = rung.get("id", "rung-0" if language == "fbd" else None)
-                    if not isinstance(rung_id, str) or not rung_id:
+                    rid = rung.get("id", "rung-0" if language == "fbd" else None)
+                    if not isinstance(rid, str) or not rid or rid in indexed_rungs:
                         raise ToolError("Invalid native graph rung identity")
+                    indexed_rungs[rid] = rung
                     for node in rung["nodes"]:
-                        key = (rung_id, node["id"])
+                        key = (rid, node["id"])
                         if key in nodes:
                             raise ToolError("Duplicate native graph node identity")
                         nodes[key] = node
                 graph_nodes[path] = nodes
-            node = graph_nodes[path].get((binding["rungId"], binding["nodeId"]))
-            if not node or node.get("type") not in (
+                graph_rungs[path] = indexed_rungs
+            node = graph_nodes[path].get((rung_id, node_id))
+            if not node:
+                raise ToolError("Native graph node is absent from the persisted source")
+            return node
+
+        def same_name(left: Any, right: Any) -> bool:
+            return isinstance(left, str) and isinstance(right, str) and left.casefold() == right.casefold()
+
+        for binding in graph_bindings:
+            if not isinstance(binding, dict) or not all(
+                isinstance(binding.get(key), str) and binding[key]
+                for key in ("path", "name", "nodeId", "rungId", "role")
+            ):
+                raise ToolError("Invalid native graph reference identity")
+            path = binding["path"]
+            role, name = binding["role"], binding["name"]
+            if role not in ("read", "write") or not name.isidentifier():
+                raise ToolError("Invalid native graph reference role")
+            node = graph_node(path, binding["rungId"], binding["nodeId"])
+            if node.get("type") not in (
                 ("contact", "input-variable") if role == "read" else ("coil", "output-variable")
             ):
                 raise ToolError("Invalid native graph node access role")
             variable = node.get("data", {}).get("variable", {})
-            if not isinstance(variable.get("name"), str) or variable["name"].casefold() != name.casefold():
+            if not same_name(variable.get("name"), name):
                 raise ToolError("Native graph variable differs from persisted node")
             graph_sites.add(NativeGraphSite(
                 path, name, binding["nodeId"], binding["rungId"], cast(Literal["read", "write"], role),
+            ))
+
+        block_sites: list[NativeGraphBlock] = []
+        block_keys: set[tuple[str, str, str]] = set()
+        work = len(graph_bindings) + len(graph_blocks)
+        for block in graph_blocks:
+            if not isinstance(block, dict) or not all(
+                isinstance(block.get(key), str) and block[key]
+                for key in ("path", "nodeId", "rungId", "typeName", "target", "targetKind")
+            ) or not isinstance(block.get("pins"), list):
+                raise ToolError("Invalid native graph block identity")
+            path, rung_id, node_id = block["path"], block["rungId"], block["nodeId"]
+            key = (path, rung_id, node_id)
+            if key in block_keys:
+                raise ToolError("Duplicate native graph block binding")
+            block_keys.add(key)
+            node = graph_node(path, rung_id, node_id)
+            data = node.get("data", {})
+            variant = data.get("variant", {})
+            type_name = block["typeName"]
+            kind = variant.get("type")
+            target, target_kind, target_path = block["target"], block["targetKind"], block.get("targetPath")
+            instance = block.get("instance")
+            if (node.get("type") != "block" or not type_name.isidentifier()
+                    or not same_name(variant.get("name"), type_name)
+                    or kind not in ("function", "function-block")
+                    or not isinstance(variant.get("variables"), list)):
+                raise ToolError("Native graph block differs from persisted variant")
+            if kind == "function-block":
+                if not isinstance(instance, str) or not instance.isidentifier() or not same_name(
+                    data.get("variable", {}).get("name"), instance
+                ):
+                    raise ToolError("Native graph instance differs from persisted instance")
+            elif instance is not None:
+                raise ToolError("Function block binding incorrectly carries an instance")
+            if target_kind == "pou":
+                if not isinstance(target_path, str) or target_path not in snapshot.files:
+                    raise ToolError("Invalid native graph callee path")
+                physical = Path(target_path)
+                folder = "function-blocks" if kind == "function-block" else "functions"
+                if (physical.parts[:2] != ("pous", folder)
+                        or physical.suffix.lower() not in (".st", ".ld", ".fbd")
+                        or physical.stem != target or not same_name(type_name, target)):
+                    raise ToolError("Invalid native graph callee identity")
+            elif target_kind == "builtin_function_block":
+                if target_path is not None or kind != "function-block" or not same_name(type_name, target):
+                    raise ToolError("Invalid native builtin graph target")
+            elif target_kind == "library_function_block":
+                identities = [
+                    identity for identity in library_index.values()
+                    if identity.qualified_name == target and identity.kind == "library_function_block"
+                    and same_name(identity.name, type_name)
+                ]
+                if target_path is not None or kind != "function-block" or len(identities) != 1:
+                    raise ToolError("Invalid native selected-library graph target")
+            else:
+                raise ToolError("Invalid native graph target kind")
+
+            work += len(block["pins"])
+            if work > 10000:
+                raise ToolError("Native graph binding projection exceeds the result limit")
+            verified_pins: set[NativeGraphPin] = set()
+            for pin in block["pins"]:
+                if not isinstance(pin, dict) or not isinstance(pin.get("name"), str):
+                    raise ToolError("Invalid native graph pin")
+                name, direction, anchor, actual = (
+                    pin["name"], pin.get("direction"), pin.get("anchor"), pin.get("actual"),
+                )
+                result_pin = pin.get("result")
+                if (
+                    not name.isidentifier() or direction not in ("input", "output")
+                    or anchor not in ("connected", "wired", "rail") or type(result_pin) is not bool
+                    or (result_pin and (kind != "function" or name.upper() != "OUT" or direction != "output"))
+                    or (anchor == "rail" and actual is not None)
+                    or (anchor != "rail" and (not isinstance(actual, str) or not actual.isidentifier()))
+                ):
+                    raise ToolError("Invalid native graph pin identity")
+                matching_pins = [
+                    item for item in variant["variables"]
+                    if same_name(item.get("name"), name) and item.get("class") == direction
+                ]
+                if len(matching_pins) != 1:
+                    raise ToolError("Native graph pin differs from persisted variant")
+                handle = matching_pins[0]["name"]
+                if anchor == "connected":
+                    connection_index = pin.get("connectionIndex")
+                    conns = data.get("connectedVariables")
+                    if (not path.lower().endswith(".ld") or type(connection_index) is not int
+                            or not isinstance(conns, list) or not 0 <= connection_index < len(conns)):
+                        raise ToolError("Invalid native connected-variable anchor")
+                    conn = conns[connection_index]
+                    if (conn.get("handleId") != handle or conn.get("type") != direction
+                            or not same_name(conn.get("variable", {}).get("name"), actual)):
+                        raise ToolError("Native connected variable differs from persisted pin")
+                    proof = str(connection_index)
+                else:
+                    proof = pin.get("edgeId")
+                    rung = graph_rungs[path][rung_id]
+                    edges = [edge for edge in rung["edges"] if edge.get("id") == proof]
+                    if not isinstance(proof, str) or not proof or len(edges) != 1:
+                        raise ToolError("Invalid native graph wire anchor")
+                    edge = edges[0]
+                    side = "target" if direction == "input" else "source"
+                    other = "source" if direction == "input" else "target"
+                    if edge.get(side) != node_id or edge.get(side + "Handle") != handle:
+                        raise ToolError("Native graph edge differs from persisted pin")
+                    peer = graph_node(path, rung_id, edge[other])
+                    if anchor == "rail":
+                        if not path.lower().endswith(".ld") or peer.get("type") not in (
+                            "powerRail", "contact", "coil"
+                        ):
+                            raise ToolError("Invalid native ladder rail anchor")
+                    elif (
+                        not path.lower().endswith(".fbd")
+                        or peer.get("type") != ("input-variable" if direction == "input" else "output-variable")
+                        or not same_name(peer.get("data", {}).get("variable", {}).get("name"), actual)
+                    ):
+                        raise ToolError("Native graph wire differs from persisted variable endpoint")
+                verified_pins.add(NativeGraphPin(
+                    name, cast(Literal["input", "output"], direction),
+                    cast(Literal["connected", "wired", "rail"], anchor), actual, proof, result_pin,
+                ))
+            block_sites.append(NativeGraphBlock(
+                path, node_id, rung_id, target,
+                cast(Literal["pou", "builtin_function_block", "library_function_block"], target_kind),
+                target_path, instance,
+                tuple(sorted(verified_pins, key=lambda x: (x.name, x.direction, x.anchor, x.proof))),
             ))
         return NativeCallEvidence(
             snapshot, frozenset(sites), "analyzed: " + result["reason"], ordered,
@@ -677,6 +848,7 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
             tuple(sorted(library_index.values(), key=lambda x: x.qualified_name.casefold())), pool,
             tuple(sorted(members, key=lambda x: (x.path, x.line, x.column, x.target, x.role, x.anchor))),
             tuple(sorted(graph_sites, key=lambda x: (x.path, x.rung_id, x.node_id, x.name, x.role))),
+            tuple(sorted(block_sites, key=lambda x: (x.path, x.rung_id, x.node_id))),
         )
     except (ToolError, UnicodeError, OSError, ValueError, KeyError, TypeError, AttributeError):
         return NativeCallEvidence(
