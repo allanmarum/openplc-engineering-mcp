@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict, cast
 
@@ -142,3 +143,54 @@ def installed_libraries_details(refs: list[LibraryReference]) -> list[dict[str, 
 def installed_library_details(name: str, version: str | None) -> dict[str, object]:
     """Compatibility helper for one exact installed library reference."""
     return installed_libraries_details([{"name": name, "version": version}])[0]
+
+
+@dataclass(frozen=True)
+class SemanticArchive:
+    """Verified native archive bytes and inventory; never a project-supplied path."""
+
+    name: str
+    version: str
+    source: str
+    pous: tuple[tuple[str, str], ...]
+    methods: tuple[tuple[str, str], ...] = ()
+
+
+def select_semantic_archives(
+    refs: list[LibraryReference],
+) -> tuple[LibraryPool | None, tuple[SemanticArchive, ...]]:
+    """Capture explicitly enabled archives with the Stage 4 native selector.
+
+    Exact-version metadata alone is insufficient if multiple installed versions
+    share the active name. A changed pool or incomplete selection is not proof.
+    """
+    if not refs:
+        return None, ()
+    names = [ref["name"] for ref in refs]
+    if len({name.casefold() for name in names}) != len(names):
+        raise ToolError("Ambiguous explicit library references")
+    pool = library_pool()
+    selected = select_declared_archives(pool, names)
+    archives: list[SemanticArchive] = []
+    remaining = 3 * 1024 * 1024
+    for ref in refs:
+        name, version = ref["name"], ref["version"]
+        matches = [(path, archive) for path, archive in pool.archives.items()
+                   if archive.name.casefold() == name.casefold()]
+        archive = selected.get(name)
+        if (
+            archive is None or len(matches) != 1 or matches[0][1] != archive
+            or (version is not None and version != archive.version)
+        ):
+            raise ToolError("Missing or ambiguous active semantic library archive")
+        filename = matches[0][0]
+        raw = read_pool_file(Path(filename))
+        if hashlib.sha256(raw).hexdigest() != pool.revisions[filename]:
+            raise ToolError("Native library pool changed during semantic inspection")
+        remaining -= len(raw)
+        if remaining < 0:
+            raise ToolError("Selected semantic library archives exceed the size limit")
+        archives.append(SemanticArchive(
+            name, archive.version, raw.decode("utf-8"), archive.pous, archive.methods,
+        ))
+    return pool, tuple(archives)

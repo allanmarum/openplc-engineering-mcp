@@ -1,12 +1,13 @@
 """Native snapshot projection and reference evidence through the public functions."""
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from openplc_engineering_mcp.openplc import native_project
+from openplc_engineering_mcp.openplc import native_bridge, native_project
 from openplc_engineering_mcp.openplc.datatypes import list_datatypes
 from openplc_engineering_mcp.openplc.execution import get_execution_configuration
 from openplc_engineering_mcp.openplc.io import get_io_configuration
@@ -512,6 +513,24 @@ def test_native_formal_parameter_directions(project: Path) -> None:
     assert [(site["kind"], site["resolution"]) for site in output["references"]] == [
         ("write", "resolved"), ("write", "resolved"), ("write", "resolved"),
     ], output
+    # Query the callee's declaration from the caller: positional associations
+    # are anchored on the call token and named ones on the actual formal label.
+    def caller_sites(name: str) -> list[tuple[str, str, int | None, int | None]]:
+        refs = find_references(str(project), name, direction="outgoing", pou_name="main")
+        assert refs["target"]["resolution"] == "resolved", refs
+        return [(site["kind"], site["resolution"], site["line"], site["column"])
+                for site in refs["references"]]
+
+    assert caller_sites("Adjuster.amount") == [("qualified_write", "resolved", 1, 1)]
+    assert caller_sites("Adjuster.position") == [
+        ("qualified_read", "resolved", 1, 15), ("qualified_write", "resolved", 1, 15),
+    ]
+    assert caller_sites("Adjuster.outputValue") == [("qualified_read", "resolved", 1, 38)]
+    assert caller_sites("Increment.value") == [
+        ("qualified_write", "resolved", 2, 16), ("qualified_write", "resolved", 3, 26),
+    ]
+    all_refs = find_references(str(project), "Increment.value")["references"]
+    assert {site["pou_name"] for site in all_refs} == {"Increment", "main"}
     # The formal label is not an actual argument referring to a local.
     main.write_text(main.read_text().replace("delta : INT;", "delta : INT;\n    value : INT;"))
     labels = find_references(str(project), "main.value")
@@ -572,3 +591,432 @@ def test_native_configuration_global_and_gvl_bindings(project: Path) -> None:
     # A mismatched external must not be accepted just because its name matches.
     main.write_bytes(main.read_bytes().replace(b"Permit : BOOL", b"Permit : INT"))
     assert all(s["resolution"] != "resolved" for s in find_references(str(project), "Permit")["references"])
+
+
+
+def test_native_datatype_declaration_binding(project: Path) -> None:
+    main = project / "pous/programs/main.st"
+    main.write_text(
+        "PROGRAM main\nVAR\n    state : MotorState;\n"
+        "    history : ARRAY[0..1] OF MotorState;\nEND_VAR\n"
+        "state := Off;\nEND_PROGRAM\n"
+    )
+    functions = project / "pous/functions"
+    functions.mkdir()
+    (functions / "SelectState.st").write_text(
+        "FUNCTION SelectState : MotorState\nSelectState := Off;\nEND_FUNCTION\n"
+    )
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    result = find_references(str(project), "motorstate", symbol_kind="data_type")
+    confirmed = [s for s in result["references"] if s["resolution"] == "resolved"]
+    assert [(s["pou_name"], s["kind"], s["scope"], s["line"], s["column"])
+            for s in confirmed] == [
+        ("main", "type", "declaration", None, None),
+        ("SelectState", "type", "declaration", None, None),
+    ], result
+    for name in ("main", "SelectState"):
+        deps = get_dependencies(str(project), name)
+        sites = [e["site"] for e in deps["dependencies"] if e["target"] == "MotorState"]
+        assert sites == [s for s in confirmed if s["pou_name"] == name], deps
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    # A same-name reference in an invalid source set is not compiler proof.
+    main.write_text(main.read_text().replace("state := Off;", "state := ;"))
+    incomplete = find_references(str(project), "MotorState", symbol_kind="data_type")
+    assert incomplete["completeness"] == "partial"
+    assert not any(s["resolution"] == "resolved" for s in incomplete["references"])
+
+
+def test_native_datatype_rejects_mismatched_target(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(native_project, "invoke_native", lambda *args, **kwargs: {
+        "status": "analyzed", "reason": "probe", "bindings": [],
+        "typeBindings": [{"path": "pous/programs/main.st",
+                          "target": {"name": "Wrong", "path": "datatypes/MotorState.dt"}}],
+    })
+    evidence = native_project.inspect_native_call_sites(str(project))
+    assert evidence.snapshot is None
+    assert not evidence.types
+    assert evidence.status.startswith("incomplete")
+
+
+
+def test_native_selected_library_function_and_fb(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Produce a real .stlib using the exact pinned compiler. This is a
+    # semantic-only probe: no generated C++ is built, linked or executed.
+    root, node = native_bridge._configuration()
+    compiled = subprocess.run(
+        [node, "--input-type=module", "-e", """
+            import { compileStlib } from 'strucpp';
+            const result = compileStlib([
+              {fileName: 'McpProbeAdd.st', source:
+                'FUNCTION McpProbeAdd : INT\\nVAR_INPUT\\nvalue : INT;\\nEND_VAR\\n' +
+                'McpProbeAdd := value + 1;\\nEND_FUNCTION\\n'},
+              {fileName: 'McpProbeDrive.st', source:
+                'FUNCTION_BLOCK McpProbeDrive\\nVAR_INPUT\\nEnable : BOOL;\\nEND_VAR\\n' +
+                'VAR_OUTPUT\\nRunning : BOOL;\\nEND_VAR\\n' +
+                'METHOD ReadBase : INT\\nVAR_INPUT increment : INT; END_VAR\\n' +
+                'ReadBase := increment; END_METHOD\\n' +
+                'METHOD ReadValue : INT\\nVAR_INPUT increment : INT; END_VAR\\n' +
+                'ReadValue := increment; END_METHOD\\n' +
+                'Running := Enable;\\nEND_FUNCTION_BLOCK\\n'},
+              {fileName: 'McpProbeDerived.st', source:
+                'FUNCTION_BLOCK McpProbeDerived EXTENDS McpProbeDrive\\n' +
+                'METHOD OVERRIDE ReadValue : INT\\nVAR_INPUT increment : INT; END_VAR\\n' +
+                'ReadValue := increment + 1; END_METHOD\\nEND_FUNCTION_BLOCK\\n'},
+            ], {name: 'mcp-semantic-probe', version: '1.0.0', namespace: 'mcp_probe'});
+            process.stdout.write(JSON.stringify(result));
+        """],
+        cwd=root, env=native_bridge._environment(), capture_output=True,
+        encoding="utf-8", timeout=30, check=True,
+    )
+    result = json.loads(compiled.stdout)
+    assert result["success"], result.get("errors")
+    archive = result["archive"]
+    assert archive["chunks"]
+    pool = project.parent / "semantic-library-pool"
+    pool.mkdir()
+    file = pool / "probe.stlib"
+    file.write_text(json.dumps(archive))
+    monkeypatch.setenv("OPENPLC_MCP_LIBRARY_ROOTS", str(pool))
+    metadata = json.loads((project / "project.json").read_text())
+    metadata["data"]["libraries"] = [{"name": "mcp-semantic-probe", "version": "1.0.0"}]
+    (project / "project.json").write_text(json.dumps(metadata))
+    (project / "pous/programs/main.st").write_text(
+        "PROGRAM main\nVAR\n    drive : McpProbeDrive;\n    delta : INT;\n"
+        "    resultValue : INT;\n    ready : BOOL;\nEND_VAR\n"
+        "resultValue := McpProbeAdd(delta);\n"
+        "drive(Enable := ready, Running => ready);\nEND_PROGRAM\n"
+    )
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    for name, kind, line, column in (
+        ("McpProbeAdd", "library_function", 1, 16),
+        ("McpProbeDrive", "library_function_block", 2, 1),
+    ):
+        qualified = f"mcp-semantic-probe::{name}"
+        result = find_references(str(project), qualified, symbol_kind=kind)
+        assert result["target"]["resolution"] == "resolved", result
+        assert [(site["kind"], site["resolution"], site["line"], site["column"])
+                for site in result["references"]] == [("call", "resolved", line, column)], result
+        deps = get_dependencies(str(project), "main")
+        assert [e["site"] for e in deps["dependencies"]
+                if e["target"].casefold() == qualified.casefold()] == result["references"]
+    local = find_references(str(project), "main.delta")
+    assert [(s["kind"], s["resolution"]) for s in local["references"]] == [("read", "resolved")], local
+    local_fb = find_references(str(project), "main.drive")
+    assert [(s["kind"], s["resolution"]) for s in local_fb["references"]] == [("call", "resolved")], local_fb
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    # The selected archive's concrete FB identity also qualifies native
+    # FBD calls. Generate the placed block with the pinned Editor builder.
+    probe = Path(__file__).with_name("native_graph_binding_probe.cjs")
+    graph = subprocess.run(
+        [node, str(probe), str(root), "fbd", "function-block", "McpProbeDrive"],
+        cwd=root, env=native_bridge._environment(), capture_output=True,
+        encoding="utf-8", timeout=30, check=True,
+    )
+    graph_path = project / "pous/programs/GraphCaller.fbd"
+    graph_path.write_text(graph.stdout)
+    graph_refs = find_references(
+        str(project), "mcp-semantic-probe::McpProbeDrive",
+        direction="outgoing", pou_name="GraphCaller",
+    )
+    assert [(s["kind"], s["resolution"], s["node_id"]) for s in graph_refs["references"]] == [
+        ("call", "resolved", "block"),
+    ], graph_refs
+    graph_instance = find_references(str(project), "GraphCaller.blockUnit")
+    assert [(s["kind"], s["resolution"], s["node_id"]) for s in graph_instance["references"]] == [
+        ("instantiate", "resolved", "block"),
+    ], graph_instance
+    graph_deps = get_dependencies(str(project), "GraphCaller")
+    assert [edge["site"] for edge in graph_deps["dependencies"]
+            if edge["target"].casefold() == "mcp-semantic-probe::mcpprobedrive"] == graph_refs["references"]
+    graph_path.unlink()
+
+    # The inherited inputs/outputs must be bound through the pinned
+    # compiler's complete, verified archive lineage.
+    main = project / "pous/programs/main.st"
+    main.write_text(
+        "PROGRAM main\nVAR\n    derived : McpProbeDerived;\n"
+        "    ready : BOOL;\n    runningFlag : BOOL;\nEND_VAR\n"
+        "derived(Enable := ready, Running => runningFlag);\nEND_PROGRAM\n"
+    )
+    inherited = find_references(str(project), "mcp-semantic-probe::McpProbeDerived")
+    assert inherited["target"]["resolution"] == "resolved", inherited
+    assert [(site["kind"], site["resolution"], site["line"], site["column"])
+            for site in inherited["references"]] == [("call", "resolved", 1, 1)], inherited
+    for target, role in (("main.ready", "read"), ("main.runningFlag", "write")):
+        actual = find_references(str(project), target)
+        assert [(site["kind"], site["resolution"]) for site in actual["references"]] == [
+            (role, "resolved"),
+        ], actual
+    deps = get_dependencies(str(project), "main")
+    assert [edge["site"] for edge in deps["dependencies"]
+            if edge["target"].casefold() == "mcp-semantic-probe::mcpprobederived"] == inherited["references"]
+    main.write_text(
+        "PROGRAM main\nVAR\n    derived : McpProbeDerived;\n    delta : INT;\n"
+        "    resultValue : INT;\n    units : ARRAY[0..1] OF McpProbeDerived;\nEND_VAR\n"
+        "resultValue := derived.ReadBase(delta);\n"
+        "resultValue := derived.ReadValue(increment := delta);\n"
+        "resultValue := units[0].ReadBase(delta);\nEND_PROGRAM\n"
+    )
+    before_oop = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    for name, expected in (
+        ("McpProbeDrive.ReadBase", [(1, 16), (3, 16)]),
+        ("McpProbeDerived.ReadValue", [(2, 16)]),
+        ("McpProbeDrive.ReadValue", []),
+    ):
+        qualified = f"mcp-semantic-probe::{name}"
+        refs = find_references(str(project), qualified, symbol_kind="library_method")
+        assert refs["target"]["resolution"] == "resolved", refs
+        assert [(site["line"], site["column"]) for site in refs["references"]] == expected, refs
+        assert all(site["resolution"] == "resolved" and site["kind"] == "call"
+                   for site in refs["references"]), refs
+        deps = get_dependencies(str(project), "main")
+        assert [e["site"] for e in deps["dependencies"]
+                if e["target"].casefold() == qualified.casefold()] == refs["references"]
+    actual = find_references(str(project), "main.delta")
+    assert [(site["kind"], site["resolution"]) for site in actual["references"]] == [
+        ("read", "resolved"), ("read", "resolved"), ("read", "resolved"),
+    ], actual
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before_oop
+
+    # An unverified or nonexistent method must not yield a confirmed site.
+    missing = find_references(str(project), "mcp-semantic-probe::McpProbeDerived.Missing")
+    assert missing["target"]["resolution"] != "resolved"
+    assert not any(site["resolution"] == "resolved" for site in missing["references"])
+    main.write_bytes(before[main])
+
+    # A unique exact version is not sufficient with a second installed
+    # version under the same name; neither archive can become binding proof.
+    archive["manifest"]["version"] = "2.0.0"
+    (pool / "duplicate.stlib").write_text(json.dumps(archive))
+    ambiguous = find_references(str(project), "mcp-semantic-probe::McpProbeAdd")
+    assert ambiguous["target"]["resolution"] != "resolved"
+    assert not any(s["resolution"] == "resolved" for s in ambiguous["references"])
+    (pool / "duplicate.stlib").unlink()
+    metadata["data"]["libraries"][0]["version"] = "9.0.0"
+    (project / "project.json").write_text(json.dumps(metadata))
+    wrong_version = find_references(str(project), "mcp-semantic-probe::McpProbeAdd")
+    assert wrong_version["target"]["resolution"] != "resolved"
+
+    # Distinct active archives exporting the same function/FB are not unique
+    # bindings, even if the native registration chooses a first definition.
+    other = json.loads(file.read_text())
+    other["manifest"]["name"] = "mcp-semantic-other"
+    other["manifest"]["namespace"] = "mcp_other"
+    (pool / "other.stlib").write_text(json.dumps(other))
+    metadata["data"]["libraries"] = [
+        {"name": "mcp-semantic-probe", "version": "1.0.0"},
+        {"name": "mcp-semantic-other", "version": "1.0.0"},
+    ]
+    (project / "project.json").write_text(json.dumps(metadata))
+    collision = find_references(str(project), "mcp-semantic-probe::McpProbeAdd")
+    assert collision["target"]["resolution"] != "resolved"
+    assert not any(site["resolution"] == "resolved" for site in collision["references"])
+    (pool / "other.stlib").unlink()
+    metadata["data"]["libraries"] = [{"name": "mcp-semantic-probe", "version": "1.0.0"}]
+    (project / "project.json").write_text(json.dumps(metadata))
+    real_invoke = native_project.invoke_native
+
+    def changed(*args, **kwargs):
+        response = real_invoke(*args, **kwargs)
+        if args[0] == "call_bindings":
+            file.write_text(file.read_text() + "\n")
+        return response
+
+    monkeypatch.setattr(native_project, "invoke_native", changed)
+    changed_pool = native_project.inspect_native_call_sites(str(project))
+    assert changed_pool.snapshot is None
+    assert not changed_pool.libraries
+    assert changed_pool.status.startswith("incomplete")
+
+
+
+def test_native_array_fb_instance_and_aggregate_access(project: Path) -> None:
+    blocks = project / "pous/function-blocks"
+    blocks.mkdir()
+    (blocks / "DriveBlock.st").write_text(
+        "FUNCTION_BLOCK DriveBlock\nVAR_INPUT\n    Enable : BOOL;\nEND_VAR\n"
+        "VAR_OUTPUT\n    Running : BOOL;\nEND_VAR\n"
+        "Running := Enable;\nEND_FUNCTION_BLOCK\n"
+    )
+    (project / "datatypes/SampleData.dt").write_text(
+        "TYPE\nSampleData : STRUCT\n    reading : INT;\nEND_STRUCT;\nEND_TYPE\n"
+    )
+    (project / "datatypes/SampleArray.dt").write_text(
+        "TYPE\nSampleArray : ARRAY [0..1] OF SampleData;\nEND_TYPE\n"
+    )
+    main = project / "pous/programs/main.st"
+    main.write_text(
+        "PROGRAM main\nVAR\n    drives : ARRAY[0..1] OF DriveBlock;\n"
+        "    samples : SampleArray;\n    sample : SampleData;\n"
+        "    idx : INT;\n    delta : INT;\n    ready : BOOL;\n"
+        "    runFlag : BOOL;\nEND_VAR\n"
+        "drives[idx](Enable := ready, Running => runFlag);\n"
+        "samples[idx].reading := delta;\n"
+        "delta := samples[idx].reading;\n"
+        "sample.reading := delta;\n"
+        "delta := sample.reading;\nEND_PROGRAM\n"
+    )
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    def sites(name: str) -> list[tuple[str, str, int | None, int | None]]:
+        result = find_references(str(project), name)
+        return [(s["kind"], s["resolution"], s["line"], s["column"]) for s in result["references"]]
+
+    assert sites("DriveBlock") == [("call", "resolved", 1, 1)]
+    assert sites("main.drives") == [("call", "resolved", 1, 1)]
+    assert sites("main.idx") == [
+        ("read", "resolved", 1, 8), ("read", "resolved", 2, 9), ("read", "resolved", 3, 18),
+    ]
+    assert sites("main.ready") == [("read", "resolved", 1, 23)]
+    assert sites("main.runFlag") == [("write", "resolved", 1, 41)]
+    assert sites("main.samples") == [("write", "resolved", 2, 1), ("read", "resolved", 3, 10)]
+    assert sites("main.sample") == [("write", "resolved", 4, 1), ("read", "resolved", 5, 10)]
+    assert sites("SampleData.reading") == [
+        ("qualified_write", "resolved", 2, 1), ("qualified_read", "resolved", 3, 10),
+        ("qualified_write", "resolved", 4, 1), ("qualified_read", "resolved", 5, 10),
+    ]
+    typed = find_references(str(project), "sampledata.READING", symbol_kind="data_type_member")
+    assert typed["target"]["name"] == "SampleData.reading"
+    assert typed["target"]["resolution"] == "resolved"
+    assert all(any("access-path root" in note for note in site["notes"]) for site in typed["references"])
+    calls = find_references(str(project), "DriveBlock")["references"]
+    deps = get_dependencies(str(project), "main")
+    assert [edge["site"] for edge in deps["dependencies"]
+            if edge["target"] == "DriveBlock" and edge["kind"] == "call"] == calls
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    main.write_text(main.read_text().replace("drives[idx]", "drives[2]"))
+    assert not any(s["resolution"] == "resolved" and s["kind"] == "call"
+                   for s in find_references(str(project), "DriveBlock")["references"])
+
+
+
+def test_native_fb_member_identity_is_not_the_root_identity(project: Path) -> None:
+    blocks = project / "pous/function-blocks"
+    blocks.mkdir()
+    (blocks / "DriveBlock.st").write_text(
+        "FUNCTION_BLOCK DriveBlock\nVAR_INPUT\n    Enable : BOOL;\nEND_VAR\n"
+        "VAR_OUTPUT\n    Running : BOOL;\nEND_VAR\n"
+        "Running := Enable;\nEND_FUNCTION_BLOCK\n"
+    )
+    main = project / "pous/programs/main.st"
+    main.write_text(
+        "PROGRAM main\nVAR\n    drive : DriveBlock;\n    ready : BOOL;\n"
+        "    runFlag : BOOL;\n    Enable : BOOL;\nEND_VAR\n"
+        "drive.Enable := ready;\nrunFlag := drive.Running;\n"
+        "Enable := FALSE;\nEND_PROGRAM\n"
+    )
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    for name, kind, line, column in (
+        ("DriveBlock.Enable", "qualified_write", 1, 1),
+        ("DriveBlock.Running", "qualified_read", 2, 12),
+    ):
+        result = find_references(str(project), name, direction="outgoing", pou_name="main")
+        assert result["target"]["resolution"] == "resolved", result
+        assert [(site["kind"], site["resolution"], site["line"], site["column"])
+                for site in result["references"]] == [(kind, "resolved", line, column)], result
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+    main.write_text(main.read_text().replace("drive.Enable", "drive.Unknown"))
+    incomplete = find_references(str(project), "DriveBlock.Enable", direction="outgoing", pou_name="main")
+    assert incomplete["completeness"] == "partial"
+    assert not any(site["resolution"] == "resolved" for site in incomplete["references"])
+
+
+
+@pytest.mark.parametrize("target,anchor,name", [
+    ({"owner": "Wrong", "member": "state", "path": "datatypes/MotorState.dt"},
+     "member_root", "state"),
+    ({"owner": "main", "member": "state", "path": "pous/programs/main.st"},
+     "member_root", "state"),
+    ({"owner": "MotorState", "member": "Off", "path": "datatypes/MotorState.dt"},
+     "named_argument", "state"),
+])
+def test_native_member_binding_rejects_mismatched_target(
+    project: Path, monkeypatch: pytest.MonkeyPatch,
+    target: dict[str, str], anchor: str, name: str,
+) -> None:
+    monkeypatch.setattr(native_project, "invoke_native", lambda *args, **kwargs: {
+        "status": "analyzed", "reason": "probe", "bindings": [],
+        "memberBindings": [{
+            "role": "write", "anchor": anchor, "name": name,
+            "location": {"path": "pous/programs/main.st", "line": 5, "column": 1},
+            "target": target,
+        }],
+    })
+    evidence = native_project.inspect_native_call_sites(str(project))
+    assert evidence.snapshot is None
+    assert not evidence.members
+    assert evidence.status.startswith("incomplete")
+
+
+
+@pytest.mark.parametrize("language", ["ld", "fbd"])
+def test_native_mixed_graph_signature_and_local_references(project: Path, language: str) -> None:
+    from openplc_engineering_mcp.openplc.native_bridge import invoke_native
+
+    blocks = project / "pous/function-blocks"
+    blocks.mkdir()
+    declarations = "VAR_INPUT\n    enable : BOOL;\nEND_VAR\nVAR_OUTPUT\n    done : BOOL;\nEND_VAR"
+    spec = (
+        {"rungs": [{"elements": [
+            {"kind": "contact", "variable": "enable"}, {"kind": "coil", "variable": "done"},
+        ]}]}
+        if language == "ld" else {
+            "nodes": [
+                {"id": "enableNode", "kind": "input-variable", "variable": "enable"},
+                {"id": "doneNode", "kind": "output-variable", "variable": "done"},
+            ],
+            "edges": [{"source": "enableNode", "source_port": "output-variable",
+                       "target": "doneNode", "target_port": "input-variable"}],
+        }
+    )
+    body = invoke_native(
+        "build_graph", declarations, language=language, name="GraphFB",
+        kind="function-block", spec=json.dumps(spec),
+    )
+    graph_path = blocks / f"GraphFB.{language}"
+    graph_path.write_text(
+        f"FUNCTION_BLOCK GraphFB\n{declarations}\n\n{json.dumps(body, indent=2)}\nEND_FUNCTION_BLOCK\n"
+    )
+    (project / "pous/programs/main.st").write_text(
+        "PROGRAM main\nVAR\n    graphUnit : GraphFB;\n    ready : BOOL;\n"
+        "    doneFlag : BOOL;\nEND_VAR\ngraphUnit(Enable := ready, Done => doneFlag);\nEND_PROGRAM\n"
+    )
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    refs = find_references(str(project), "GraphFB")
+    assert [(s["pou_name"], s["kind"], s["resolution"], s["line"], s["column"])
+            for s in refs["references"]] == [("main", "call", "resolved", 1, 1)], refs
+    for target, role, formal_role in (
+        ("enable", "read", "qualified_write"), ("done", "write", "qualified_read"),
+    ):
+        result = find_references(str(project), f"GraphFB.{target}")
+        assert {(s["pou_name"], s["kind"], s["resolution"], s["scope"])
+                for s in result["references"]} == {
+            ("GraphFB", role, "resolved", "graph"), ("main", formal_role, "resolved", "body"),
+        }, result
+        assert all(s["node_id"] and s["rung_id"] and s["line"] is None
+                   for s in result["references"] if s["scope"] == "graph")
+    deps = get_dependencies(str(project), "main")
+    assert [edge["site"] for edge in deps["dependencies"]
+            if edge["target"] == "GraphFB" and edge["kind"] == "call"] == refs["references"]
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    # A stale/mismatched cached node type cannot prove a local access,
+    # even when the owner declaration and textual name still match.
+    rung = body["rungs"][0] if language == "ld" else body["rung"]
+    read_node = next(n for n in rung["nodes"] if n["type"] in ("contact", "input-variable"))
+    read_node["data"]["variable"]["type"]["value"] = "INT"
+    graph_path.write_text(
+        f"FUNCTION_BLOCK GraphFB\n{declarations}\n\n{json.dumps(body, indent=2)}\nEND_FUNCTION_BLOCK\n"
+    )
+    stale = find_references(str(project), "GraphFB.enable", direction="outgoing", pou_name="GraphFB")
+    assert stale["references"] and not any(s["resolution"] == "resolved" for s in stale["references"]), stale
+
+    # Duplicate persisted identity must never become qualified navigation.
+    rung["nodes"].append(rung["nodes"][0])
+    graph_path.write_text(
+        f"FUNCTION_BLOCK GraphFB\n{declarations}\n\n{json.dumps(body, indent=2)}\nEND_FUNCTION_BLOCK\n"
+    )
+    invalid = find_references(str(project), "GraphFB.enable")
+    assert not any(s["resolution"] == "resolved" for s in invalid["references"]), invalid

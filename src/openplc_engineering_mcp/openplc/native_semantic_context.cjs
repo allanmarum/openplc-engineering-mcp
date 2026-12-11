@@ -54,9 +54,9 @@ function prepareContext(upstream, schemas, resource, lists, expected) {
   const pous = expected.map(p => ({
     type: p.kind,
     data: {
-      name: p.name, language: 'st', documentation: p.documentation,
+      name: p.name, language: p.language, documentation: p.documentation,
       variables: p.declarations.trim() ? parseVariables(p.declarations) : [],
-      body: { language: 'st', value: p.body },
+      body: { language: p.language, value: p.body },
       ...(p.kind === 'function' ? { returnType: p.returnType } : {}),
     },
   }))
@@ -65,6 +65,7 @@ function prepareContext(upstream, schemas, resource, lists, expected) {
     configuration: { resource: { tasks, instances, globalVariables: globals } },
   })
   const prefixByPath = new Map()
+  const graphExternals = new Map()
   for (let i = 0; i < pous.length; i++) {
     const p = expected[i]
     const declared = pous[i].data.variables
@@ -78,19 +79,20 @@ function prepareContext(upstream, schemas, resource, lists, expected) {
         p.kind === 'function') {
       return unsupported('GVL external is ambiguous or outside supported POU scope')
     }
-    prefixByPath.set(p.path, {
-      prefix: p.documentation + p.header + p.declarations,
-      text: generateDeclarations(extras) + '\n',
-    })
+    const text = generateDeclarations(extras) + '\n'
+    if (p.language === 'st') {
+      prefixByPath.set(p.path, { prefix: p.documentation + p.header + p.declarations, text })
+    } else graphExternals.set(p.path, text)
   }
   const generatedTypes = chunks(upstream('./src/backend/shared/transpilers/st-transpiler/emit/data-types')
     .generateDataTypes(ir))
   const generatedConfig = chunks(upstream('./src/backend/shared/transpilers/st-transpiler/emit/configuration')
     .generateConfigurations(ir))
   const generatedBytes = Buffer.byteLength(generatedTypes) + Buffer.byteLength(generatedConfig) +
-    [...prefixByPath.values()].reduce((total, entry) => total + Buffer.byteLength(entry.text), 0)
+    [...prefixByPath.values()].reduce((total, entry) => total + Buffer.byteLength(entry.text), 0) +
+    [...graphExternals.values()].reduce((total, text) => total + Buffer.byteLength(text), 0)
   if (generatedBytes > 1024 * 1024) return unsupported('Generated semantic context exceeds the size limit')
-  return { globals, gvls: nonempty, prefixByPath, generatedTypes, generatedConfig,
+  return { globals, gvls: nonempty, prefixByPath, graphExternals, generatedTypes, generatedConfig,
     expectedGlobals: new Map(ir.configuration.globalVariables.map(v => [upper(v.name), v])),
     typeName: globalVariableListTypeName }
 }
@@ -138,28 +140,39 @@ function validateContext(context, result) {
 // Native type-checking alone cannot establish global identity: a same-named
 // local may be in scope. Require a real owner VAR_EXTERNAL symbol, native
 // model validation of that exact external, and one matching metadata member.
-function bindGlobal(context, owner, scope, node) {
-  if (!context || owner.kind === 'FunctionDeclaration' || node.kind !== 'VariableExpression' ||
-      !node.resolvedType || node.instancePath || node.typedLiteral || node.isDereference ||
-      node.subscripts.length) return null
-  const symbol = scope.lookupLocal(node.name)
+function resolveGlobalDeclaration(context, owner, scope, root, field = null) {
+  if (!context || owner.kind === 'FunctionDeclaration' || !identifier(root) ||
+      (field !== null && !identifier(field))) return null
+  const symbol = scope.lookupLocal(root)
   if (!symbol || symbol.kind !== 'variable' || !symbol.isExternal || symbol.isGlobal) return null
   const decl = symbol.declaration
   if (!owner.varBlocks.some(block => block.blockType === 'VAR_EXTERNAL' && block.declarations.includes(decl)) ||
-      decl.type.isReference || decl.type.referenceKind !== 'none' || decl.type.arrayDimensions) return null
+      decl.type.isReference || decl.type.referenceKind !== 'none' || decl.type.arrayDimensions ||
+      decl.type.elementTypeName || decl.type.inlineDefinition) return null
   const model = owner.kind === 'ProgramDeclaration' ? context.projectModel.programs : context.projectModel.functionBlocks
   const ownerModel = [...model.values()].find(p => upper(p.name) === upper(owner.name))
-  const externals = ownerModel?.varExternal.filter(v => upper(v.name) === upper(node.name)) ?? []
+  const externals = ownerModel?.varExternal.filter(v => upper(v.name) === upper(root)) ?? []
   if (externals.length !== 1 || upper(externals[0].typeName) !== upper(decl.type.name)) return null
-  const steps = node.accessChain ?? []
-  const global = context.globals.get(upper(node.name))
-  if (global && !node.fieldAccess.length && !steps.length &&
-      upper(global.type.value) === upper(decl.type.name)) return global.name
-  const list = context.gvls.get(upper(node.name))
-  if (!list || upper(context.typeName(list.name)) !== upper(decl.type.name) ||
-      steps.length !== 1 || steps[0].kind !== 'field' || node.fieldAccess.length !== 1) return null
-  const member = list.variables.find(v => upper(v.name) === upper(steps[0].name))
-  return member ? list.name + '.' + member.name : null
+  const global = context.globals.get(upper(root))
+  if (global && field === null && upper(global.type.value) === upper(decl.type.name)) {
+    return { name: global.name, variable: global, symbol }
+  }
+  const list = context.gvls.get(upper(root))
+  if (!list || field === null || upper(context.typeName(list.name)) !== upper(decl.type.name)) return null
+  const member = list.variables.find(v => upper(v.name) === upper(field))
+  return member ? { name: list.name + '.' + member.name, variable: member, list, symbol } : null
 }
 
-module.exports = { prepareContext, validateContext, bindGlobal }
+function bindGlobal(context, owner, scope, node) {
+  if (!context || node.kind !== 'VariableExpression' ||
+      !node.resolvedType || node.instancePath || node.typedLiteral || node.isDereference ||
+      node.subscripts.length) return null
+  const steps = node.accessChain ?? []
+  if (!node.fieldAccess.length && !steps.length) {
+    return resolveGlobalDeclaration(context, owner, scope, node.name)?.name ?? null
+  }
+  if (steps.length !== 1 || steps[0].kind !== 'field' || node.fieldAccess.length !== 1) return null
+  return resolveGlobalDeclaration(context, owner, scope, node.name, steps[0].name)?.name ?? null
+}
+
+module.exports = { prepareContext, validateContext, bindGlobal, resolveGlobalDeclaration }
