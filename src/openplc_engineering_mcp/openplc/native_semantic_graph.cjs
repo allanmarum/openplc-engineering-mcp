@@ -2,6 +2,7 @@
 'use strict'
 
 const { isDeepStrictEqual } = require('node:util')
+const { projectVariable } = require('./native_inspection.cjs')
 
 const identifier = value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(value)
 const upper = name => name.toUpperCase()
@@ -27,6 +28,7 @@ function prepareGraphs(upstream, raw, expected) {
     }
     const declared = parseVariableDeclarations(e.declarations, {})
     if (declared.errors.length ||
+        !isDeepStrictEqual(declared.variables.map(projectVariable), p.interface.variables.map(projectVariable)) ||
         !unique(p.interface.variables.map(v => upper(v.name))) ||
         p.interface.variables.some(v => v.location && !/^%[A-Za-z0-9.]+$/.test(v.location))) {
       throw new Error('Unsupported or ambiguous graphical declarations')
@@ -39,6 +41,10 @@ function prepareGraphs(upstream, raw, expected) {
     if (!unique(rungs.map(rung => rung.id)) ||
         rungs.some(rung => !rung.id || !unique(rung.nodes.map(n => n.id)) ||
           rung.nodes.some(n => !n.id))) throw new Error('Ambiguous native graph identity')
+    const nodeCount = rungs.reduce((total, rung) => total + rung.nodes.length, 0)
+    if (nodeCount * p.interface.variables.length > 1000000) {
+      throw new Error('Native graph impact work exceeds its limit')
+    }
     stubs.set(e.path, serializePouSignatureToST(p))
     models.set(e.path, { pou: p, rungs })
   }

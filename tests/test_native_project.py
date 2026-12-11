@@ -954,8 +954,8 @@ def test_native_mixed_graph_signature_and_local_references(project: Path, langua
         f"FUNCTION_BLOCK GraphFB\n{declarations}\n\n{json.dumps(body, indent=2)}\nEND_FUNCTION_BLOCK\n"
     )
     (project / "pous/programs/main.st").write_text(
-        "PROGRAM main\nVAR\n    instance : GraphFB;\n    ready : BOOL;\n"
-        "    doneFlag : BOOL;\nEND_VAR\ninstance(Enable := ready, Done => doneFlag);\nEND_PROGRAM\n"
+        "PROGRAM main\nVAR\n    graphUnit : GraphFB;\n    ready : BOOL;\n"
+        "    doneFlag : BOOL;\nEND_VAR\ngraphUnit(Enable := ready, Done => doneFlag);\nEND_PROGRAM\n"
     )
     before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
     refs = find_references(str(project), "GraphFB")
@@ -976,8 +976,18 @@ def test_native_mixed_graph_signature_and_local_references(project: Path, langua
             if edge["target"] == "GraphFB" and edge["kind"] == "call"] == refs["references"]
     assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
 
-    # Duplicate persisted identity must never become qualified navigation.
+    # A stale/mismatched cached node type cannot prove a local access,
+    # even when the owner declaration and textual name still match.
     rung = body["rungs"][0] if language == "ld" else body["rung"]
+    read_node = next(n for n in rung["nodes"] if n["type"] in ("contact", "input-variable"))
+    read_node["data"]["variable"]["type"]["value"] = "INT"
+    graph_path.write_text(
+        f"FUNCTION_BLOCK GraphFB\n{declarations}\n\n{json.dumps(body, indent=2)}\nEND_FUNCTION_BLOCK\n"
+    )
+    stale = find_references(str(project), "GraphFB.enable", direction="outgoing", pou_name="GraphFB")
+    assert stale["references"] and not any(s["resolution"] == "resolved" for s in stale["references"]), stale
+
+    # Duplicate persisted identity must never become qualified navigation.
     rung["nodes"].append(rung["nodes"][0])
     graph_path.write_text(
         f"FUNCTION_BLOCK GraphFB\n{declarations}\n\n{json.dumps(body, indent=2)}\nEND_FUNCTION_BLOCK\n"

@@ -1171,14 +1171,14 @@ def find_references(
                     _qualify_local_site(site, [], local_target[1], target_resolution, index)
                     if (target_resolution == "resolved" and call_evidence.snapshot is not None
                             and call_evidence.snapshot.files.get(pou["path"]) == content.encode("utf-8")):
-                        matches = [
+                        graph_matches = [
                             binding for binding in call_evidence.graph
                             if binding.path == pou["path"] and binding.node_id == site["node_id"]
                             and binding.rung_id == site["rung_id"]
                             and _casefold_equal(binding.name, local_target[1])
                         ]
-                        if len(matches) == 1:
-                            site["kind"] = matches[0].role
+                        if len(graph_matches) == 1:
+                            site["kind"] = graph_matches[0].role
                             site["resolution"] = "resolved"
                             site["notes"] = [
                                 "Confirmed: native scoped declaration and Editor variable reference.",
