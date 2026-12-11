@@ -1032,9 +1032,10 @@ def find_references(
     structure_query = bool(structure_matches)
     if structure_matches:
         if symbol_kind is None and (candidates or local_target is not None):
-            candidates = sorted({
-                *candidates, "data_type_member", *(["local_variable"] if local_target is not None else []),
-            })
+            member_candidates: set[str] = {*candidates, "data_type_member"}
+            if local_target is not None:
+                member_candidates.add("local_variable")
+            candidates = sorted(member_candidates)
             target_resolution = "ambiguous"
             local_target = None
             limitations.append(
