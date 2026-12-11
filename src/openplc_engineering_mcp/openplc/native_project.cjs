@@ -10,7 +10,8 @@ const {
   prepareLibraries, qualifyLibrarySymbols, qualifiedLibraryLineage, qualifyLibraryMethods,
 } = require('./native_semantic_libraries.cjs')
 const { createAccessResolver } = require('./native_semantic_access.cjs')
-const { prepareGraphs, directVariableBindings } = require('./native_semantic_graph.cjs')
+const { prepareGraphs, directVariableBindings, createGraphGlobalResolver, directGlobalBindings } =
+  require('./native_semantic_graph.cjs')
 const { blockBindings, graphProjectInterfaces } = require('./native_semantic_graph_blocks.cjs')
 
 // Use the pinned analyzer on the exact persisted ST source set. Keep the
@@ -88,15 +89,23 @@ function inspectCallBindings(upstream, request) {
     return unsupported('External engineering context is not reconstructed by this scoped analyzer')
   }
   const mixed = expected.some(p => p.language !== 'st')
-  // GVL lowering is body-sensitive. Do not generate implicit externals for
-  // opaque graph signatures until graphical GVL binding is qualified.
-  if (mixed && data.globalVariableLists?.length) {
-    return unsupported('Graphical GVL semantic context is not yet qualified')
-  }
   const graphContext = mixed ? prepareGraphs(upstream, raw, expected) : { stubs: new Map(), models: new Map() }
-  const context = prepareContext(upstream, schemas, resource, data.globalVariableLists === undefined ? [] : data.globalVariableLists,
-    expected.map(p => p.language === 'st' ? p : { ...p, body: '' }))
+  // Give the native schema adapter the original graph body, not the opaque
+  // signature stub. Only its generated externals enter the analysis source.
+  const context = prepareContext(upstream, schemas, resource,
+    data.globalVariableLists === undefined ? [] : data.globalVariableLists, expected)
   if (context?.unsupported) return unsupported(context.unsupported)
+  if (context?.graphExternals.size) {
+    const { serializePouSignatureToST } = upstream('./src/frontend/utils/PLC/pou-signature-serializer')
+    for (const [path, extra] of context.graphExternals) {
+      const model = graphContext.models.get(path)
+      if (!model) return unsupported('Missing graph signature for native generated external')
+      const p = model.pou
+      graphContext.stubs.set(path, serializePouSignatureToST({
+        ...p, variablesText: p.variablesText + '\n' + extra.trimEnd(),
+      }))
+    }
+  }
   // A concrete library block in a graph needs the same native bundled
   // archive context as the Editor build. Keep the existing ST-only path.
   const graphNeedsLibraries = [...graphContext.models.values()].some(model =>
@@ -229,10 +238,12 @@ function inspectCallBindings(upstream, request) {
     if (typeBindings.length > limit) return unsupported('Native datatype projection exceeds its result limit')
     if (graphContext.models.has(path)) {
       const model = graphContext.models.get(path)
+      const globalResolver = createGraphGlobalResolver(upstream, globals, model, owner, scope)
       graphBindings.push(...directVariableBindings(upstream, model, path, owner, scope))
+      graphBindings.push(...directGlobalBindings(model, path, globalResolver))
       graphBlocks.push(...blockBindings(upstream, model, path, owner, scope, {
         symbolTables, ast, owners, byPath, locate, memberTarget, graphInterfaces,
-        librarySymbols, builtinBlocks, libraries, stdFunctionRegistry,
+        librarySymbols, builtinBlocks, libraries, stdFunctionRegistry, globalResolver,
       }))
       if (graphBindings.length + graphBlocks.reduce((n, block) => n + 1 + block.pins.length, 0) > limit) {
         return unsupported('Native graph reference projection exceeds its result limit')

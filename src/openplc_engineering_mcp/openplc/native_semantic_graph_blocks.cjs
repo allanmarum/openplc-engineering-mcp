@@ -32,11 +32,15 @@ function blockBindings(upstream, model, path, owner, scope, ctx) {
   const ld = pou.body.language === 'ld'
   const variables = pou.interface.variables
   const { symbolTables, ast, owners, byPath, locate, memberTarget, graphInterfaces,
-    librarySymbols, builtinBlocks, libraries, stdFunctionRegistry } = ctx
+    librarySymbols, builtinBlocks, libraries, stdFunctionRegistry, globalResolver } = ctx
   const own = new Set(owner.varBlocks
     .filter(b => !['VAR_EXTERNAL', 'VAR_GLOBAL'].includes(b.blockType))
     .flatMap(b => b.declarations))
   const variable = (cached, write = false, elementary = false) => {
+    if (elementary) {
+      const global = globalResolver.resolve(cached, write)
+      if (global) return global
+    }
     if (!cached || !identifier(cached.name) || !cached.type ||
         typeof cached.type.value !== 'string') return null
     const v = variables.find(item => sameType(item.name, cached.name))
@@ -52,7 +56,9 @@ function blockBindings(upstream, model, path, owner, scope, ctx) {
     return { v, symbol }
   }
   const impactCache = new Map()
-  const impacted = (v, rung, node, elementType, connectionIndex) => {
+  const impacted = (binding, rung, node, elementType, connectionIndex) => {
+    if (binding.global) return globalResolver.impacted(binding, rung, node, elementType, connectionIndex)
+    const v = binding.v
     if (!impactCache.has(v.name)) {
       impactCache.set(v.name, findAllReferencesToVariable(v.name, v.type, pou.name, [pou],
         ld ? [pou.body.value] : [], ld ? [] : [pou.body.value], 'local').references)
@@ -86,7 +92,7 @@ function blockBindings(upstream, model, path, owner, scope, ctx) {
       if (fb) {
         const binding = variable(data.variable, true)
         if (!binding || binding.v.class !== 'local' || !sameType(binding.v.type.value, name) ||
-            !impacted(binding.v, rung, node, 'block-instance')) continue
+            !impacted(binding, rung, node, 'block-instance')) continue
         instance = binding.v.name
       } else if (data.variable?.name || scope.lookupLocal(name) ||
           stdFunctionRegistry?.lookup(name) || stdFunctionRegistry?.resolveConversion(name)) continue
@@ -162,7 +168,8 @@ function blockBindings(upstream, model, path, owner, scope, ctx) {
           })) continue
       const associations = []
       const add = (pin, anchor, actual, proof) => associations.push({
-        name: pin.name, direction: pin.direction, result: !!pin.result, anchor, actual, ...proof,
+        name: pin.name, direction: pin.direction, result: !!pin.result, anchor,
+        actual: actual?.v.name ?? null, global: !!actual?.global, ...proof,
       })
       const compatible = (v, pin) => validateVariableType(v.type.value, pin.type).isValid
       for (const pin of expectedPins) {
@@ -176,8 +183,8 @@ function blockBindings(upstream, model, path, owner, scope, ctx) {
             const { conn, index } = matches[0]
             const actual = variable(conn.variable, pin.direction === 'output', true)
             if (conn.type === pin.direction && actual && compatible(actual.v, pin) &&
-                impacted(actual.v, rung, node, 'block-connection', index)) {
-              add(pin, 'connected', actual.v.name, { connectionIndex: index })
+                impacted(actual, rung, node, 'block-connection', index)) {
+              add(pin, 'connected', actual, { connectionIndex: index })
             }
           } else if (!matches.length && rail === pinHandle && sameType(pin.type, 'BOOL')) {
             // LD's native first input/output are rail connections; the wire
@@ -209,8 +216,8 @@ function blockBindings(upstream, model, path, owner, scope, ctx) {
             if (pin.direction === 'output' &&
                 rung.edges.filter(e => e.target === peer.id && e.targetHandle === edge.targetHandle).length !== 1) continue
             const actual = variable(peer.data.variable, pin.direction === 'output', true)
-            if (!actual || !compatible(actual.v, pin) || !impacted(actual.v, rung, peer, 'variable')) continue
-            add(pin, 'wired', actual.v.name, { edgeId: edge.id })
+            if (!actual || !compatible(actual.v, pin) || !impacted(actual, rung, peer, 'variable')) continue
+            add(pin, 'wired', actual, { edgeId: edge.id })
           }
         }
       }

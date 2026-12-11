@@ -3,6 +3,7 @@
 
 const { isDeepStrictEqual } = require('node:util')
 const { projectVariable } = require('./native_inspection.cjs')
+const { resolveGlobalDeclaration } = require('./native_semantic_context.cjs')
 
 const identifier = value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(value)
 const upper = name => name.toUpperCase()
@@ -110,4 +111,101 @@ function directVariableBindings(upstream, model, path, owner, scope) {
   return bindings
 }
 
-module.exports = { prepareGraphs, directVariableBindings }
+// Resource globals require an actual persisted external declaration. For
+// qualified GVL members the Editor generates the external root from graph
+// string values. That lowering is only candidate discovery: bind the actual
+// scoped external against the verified native project model and backing type.
+function createGraphGlobalResolver(upstream, context, model, owner, scope) {
+  const { findAllReferencesToVariable, validateVariableReference } =
+    upstream('./src/frontend/utils/variable-references')
+  const { findGlobalVariableListReferences } =
+    upstream('./src/frontend/utils/PLC/global-variable-list-references')
+  const { isBaseTypeName } = upstream('./src/frontend/utils/iec-types-registry')
+  const { pou, rungs } = model
+  const ld = pou.body.language === 'ld'
+  const variables = pou.interface.variables
+  const impactCache = new Map()
+  const listImpact = new Map()
+  // Bound work for stale/crafted node labels as well as native impact scans.
+  const count = rungs.reduce((n, r) => n + r.nodes.length +
+    r.nodes.reduce((m, node) => m + (Array.isArray(node.data?.connectedVariables)
+      ? node.data.connectedVariables.length : 0), 0), 0)
+  const resolve = (cached, write = false) => {
+    if (!context || typeof cached?.name !== 'string' || cached.type?.definition !== 'base-type' ||
+        typeof cached.type.value !== 'string') return null
+    const parts = cached.name.split('.')
+    if (parts.length > 2 || !parts.every(identifier)) return null
+    const [root, field] = parts
+    const identity = resolveGlobalDeclaration(context, owner, scope, root, field ?? null)
+    if (!identity || !isBaseTypeName(identity.variable.type.value)) return null
+    let visible
+    if (field === undefined) {
+      const external = variables.filter(v => upper(v.name) === upper(root) && v.class === 'external')
+      if (external.length !== 1 || external[0].type.definition !== 'base-type' ||
+          upper(external[0].type.value) !== upper(identity.variable.type.value)) return null
+      visible = external[0]
+    } else {
+      if (!listImpact.has(identity.list.name)) {
+        if ((listImpact.size + 1) * count > 1000000) throw new Error('Graph GVL impact exceeds its limit')
+        listImpact.set(identity.list.name, findGlobalVariableListReferences(identity.list.name, [pou]))
+      }
+      if (!listImpact.get(identity.list.name).byPou.has(pou.name)) return null
+      // Expose only this native-verified member for the Editor's exact type
+      // validator; do not insert fabricated declarations into the compiler.
+      visible = { ...identity.variable, name: identity.name }
+    }
+    if (!validateVariableReference(identity.name, cached.type, [visible]).isValid) return null
+    if (write && (identity.variable.flag === 'constant' || visible.flag === 'constant' ||
+        identity.symbol.kind === 'constant' || upper(identity.list?.qualifier || '') === 'CONSTANT' ||
+        /^%I/i.test(identity.variable.location || '') || /^%I/i.test(visible.location || ''))) return null
+    return { v: { ...visible, name: identity.name }, global: true, globalName: identity.name }
+  }
+  const impacted = (binding, rung, node, elementType, connectionIndex) => {
+    const v = binding.v
+    if (!impactCache.has(v.name)) {
+      if ((impactCache.size + 1) * count > 1000000) throw new Error('Graph global impact exceeds its limit')
+      // Global-scope impact requires an exact external name. GVL member
+      // names are qualified, so search that exact name within the verified
+      // owner after native generated-root and member identity checks.
+      impactCache.set(v.name, findAllReferencesToVariable(v.name, v.type, pou.name, [pou],
+        ld ? [pou.body.value] : [], ld ? [] : [pou.body.value],
+        v.name.includes('.') ? 'local' : 'global').references)
+    }
+    return impactCache.get(v.name).some(ref =>
+      ref.pouName === pou.name && ref.editorType === (ld ? 'ladder' : 'fbd') &&
+      ref.nodeId === node.id && (!ld || ref.rungId === rung.id) &&
+      ref.elementType === elementType && ref.connectionIndex === connectionIndex)
+  }
+  return { resolve, impacted }
+}
+
+function directGlobalBindings(model, path, resolver) {
+  const { pou, rungs } = model
+  const ld = pou.body.language === 'ld'
+  const bindings = []
+  for (const rung of rungs) {
+    for (const node of rung.nodes) {
+      const data = node.data
+      let role, elementType
+      if (ld && ['contact', 'coil'].includes(node.type)) {
+        const allowed = ['default', 'negated', 'risingEdge', 'fallingEdge']
+        if (node.type === 'coil') allowed.push('set', 'reset')
+        if (!allowed.includes(data?.variant) || upper(data.variable?.type?.value || '') !== 'BOOL') continue
+        role = node.type === 'contact' ? 'read' : 'write'
+        elementType = node.type
+      } else if (!ld && ['input-variable', 'output-variable'].includes(node.type) &&
+          data?.variant === node.type) {
+        role = node.type === 'input-variable' ? 'read' : 'write'
+        elementType = 'variable'
+      } else continue
+      const binding = resolver.resolve(data.variable, role === 'write')
+      if (binding && resolver.impacted(binding, rung, node, elementType)) {
+        bindings.push({ path, name: binding.globalName, role, global: true, nodeId: node.id, rungId: rung.id })
+      }
+    }
+  }
+  return bindings
+}
+
+module.exports = { prepareGraphs, directVariableBindings, createGraphGlobalResolver, directGlobalBindings }
+
