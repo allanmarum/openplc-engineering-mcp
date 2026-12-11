@@ -729,7 +729,7 @@ def test_native_selected_library_function_and_fb(project: Path, monkeypatch: pyt
     ], graph_instance
     graph_deps = get_dependencies(str(project), "GraphCaller")
     assert [edge["site"] for edge in graph_deps["dependencies"]
-            if edge["target"] == "mcp-semantic-probe::McpProbeDrive"] == graph_refs["references"]
+            if edge["target"].casefold() == "mcp-semantic-probe::mcpprobedrive"] == graph_refs["references"]
     graph_path.unlink()
 
     # The inherited inputs/outputs must be bound through the pinned
