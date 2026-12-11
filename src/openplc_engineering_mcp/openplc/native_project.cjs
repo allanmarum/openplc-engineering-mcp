@@ -7,6 +7,7 @@ const { libraryReferences, projectCallableSignatures } = require('./native_catal
 const { inspectExecution, inspectGlobals, inspectGvls, inspectIO, projectCommunication } = require('./native_configuration.cjs')
 const { prepareContext, validateContext, bindGlobal } = require('./native_semantic_context.cjs')
 const { prepareLibraries, qualifyLibrarySymbols } = require('./native_semantic_libraries.cjs')
+const { createAccessResolver } = require('./native_semantic_access.cjs')
 
 // Use the pinned analyzer on the exact persisted ST source set. Keep the
 // existing persisted-file coordinate convention separate from MCP body sites.
@@ -186,9 +187,22 @@ function inspectCallBindings(upstream, request) {
     const bare = node => node && node.kind === 'VariableExpression' &&
       !node.instancePath && !node.typedLiteral && !node.isDereference &&
       !node.subscripts.length && !node.fieldAccess.length && !node.accessChain?.length
+    const projectBlock = name => {
+      const fb = symbolTables.lookupFunctionBlock(name)
+      const block = fb?.declaration
+      if (!block || fb.libraryName || libraries?.reserved.has(name.toUpperCase()) ||
+          !ast.functionBlocks.includes(block) || block.extends || block.implements?.length ||
+          block.methods.length || block.properties.length) return undefined
+      const location = locate(block.sourceSpan)
+      return location && owners.get(location.path) === block ? block : undefined
+    }
+    const access = createAccessResolver(upstream, ast, typeNames, projectBlock, local,
+      libraries?.reserved || new Set())
+    const aggregateAccess = node => node?.resolvedType &&
+      access.resolve(node, local(node.name))
     const simpleAccess = node => bare(node) || (node && node.kind === 'VariableExpression' &&
       !node.instancePath && !node.typedLiteral && !node.isDereference && !node.subscripts.length &&
-      node.accessChain?.length === 1 && node.accessChain[0].kind === 'field')
+      node.accessChain?.length === 1 && node.accessChain[0].kind === 'field') || Boolean(aggregateAccess(node))
     const add = (kind, name, node, target) => {
       const location = locate(node.sourceSpan)
       if (!location || location.path !== path) return
@@ -206,6 +220,17 @@ function inspectCallBindings(upstream, request) {
     const roles = new Map()
     const statementCalls = new Set()
     const resolvedCalls = new Map()
+    const callReceivers = new Set()
+    const indexReads = new Set()
+    const markIndices = expression => {
+      const path = access.resolve(expression, local(expression?.name))
+      for (const index of path?.indices || []) {
+        // For FB-array receivers only, the native checker may not annotate
+        // a simple integer index. Its native scoped symbol is checked above.
+        if (bare(index) && access.indexType(index)) indexReads.add(index)
+        markRead(index)
+      }
+    }
     const markRead = expression => {
       if (!expression) return
       compiler.walkAST(expression, node => {
@@ -213,6 +238,7 @@ function inspectCallBindings(upstream, request) {
           'DrefExpression', 'NewExpression'].includes(node.kind)) return false
         if (node.kind === 'VariableExpression') {
           if (simpleAccess(node)) roles.set(node, 'local_read')
+          markIndices(node)
           return false
         }
       })
@@ -221,26 +247,36 @@ function inspectCallBindings(upstream, request) {
     // pinned compiler's argument binder and declaration/instance signature
     // helpers rather than recreating IEC parameter ordering or EN/ENO rules.
     const resolveCall = node => {
-      if (node.kind !== 'FunctionCallExpression' || node.instance ||
-          node.functionName.includes('.')) return null
+      if (node.kind !== 'FunctionCallExpression' || node.functionName.includes('.')) return null
       const instance = local(node.functionName)
       if (instance) {
         const type = instance.declaration.type
         if (!statementCalls.has(node) || instance.kind !== 'variable' ||
-            type.arrayDimensions || type.elementTypeName ||
             type.isReference || type.referenceKind !== 'none' || type.inlineDefinition ||
             symbolTables.lookupFunction(node.functionName)) return null
-        const fb = symbolTables.lookupFunctionBlock(type.name)
+        let typeName = type.name
+        if (node.instance) {
+          if (node.instance.name !== node.functionName) return null
+          const receiver = access.resolve(node.instance, instance)
+          // The pinned compiler's instance signature handles a base array
+          // element, not arbitrary nested call receivers.
+          if (!receiver || receiver.steps.length !== 1 || receiver.steps[0].kind !== 'subscript' ||
+              receiver.type.arrayDimensions || receiver.type.elementTypeName) return null
+          typeName = receiver.type.name
+        } else if (type.arrayDimensions || type.elementTypeName || instance.type?.typeKind === 'array') {
+          return null
+        }
+        const fb = symbolTables.lookupFunctionBlock(typeName)
         if (!fb || fb.declaration.extends || fb.declaration.implements?.length ||
             fb.declaration.isAbstract) return null
-        const archive = librarySymbols.get(type.name.toUpperCase())
+        const archive = librarySymbols.get(typeName.toUpperCase())
         let kind, target
         if (archive && archive.symbol === fb && archive.identity.kind === 'library_fb_instance') {
           kind = 'library_fb_instance'
           target = archive.identity
         } else {
           if (!ast.functionBlocks.includes(fb.declaration) || fb.libraryName ||
-              libraries?.reserved.has(type.name.toUpperCase())) return null
+              libraries?.reserved.has(typeName.toUpperCase())) return null
           const location = locate(fb.declaration.sourceSpan)
           if (!location || owners.get(location.path) !== fb.declaration) return null
           kind = 'fb_instance'
@@ -248,11 +284,11 @@ function inspectCallBindings(upstream, request) {
         }
         const signature = instanceCallParams([declaredCallParams(fb.declaration.varBlocks)])
         const ownsEnEno = signature.params.some(p => p.name === 'EN' || p.name === 'ENO')
-        return { kind, name: instance.name, target,
+        return { kind, name: instance.name, target, receiver: node.instance,
           params: signature.params, positionalParams: signature.positionalParams,
           args: ownsEnEno ? node.arguments : stripEnEno(node.arguments) }
       }
-      if (!node.resolvedType || scope.lookupLocal(node.functionName)) return null
+      if (node.instance || !node.resolvedType || scope.lookupLocal(node.functionName)) return null
       // The native type checker binds standard functions/conversions before
       // user-function signatures. A name collision is not proof of the latter.
       const upper = node.functionName.toUpperCase()
@@ -297,6 +333,7 @@ function inspectCallBindings(upstream, request) {
         if (param.direction === 'input') {
           if (!arg.isOutput) markRead(arg.value)
         } else if (simpleAccess(arg.value)) {
+          markIndices(arg.value)
           if (param.direction === 'output' && arg.isOutput) roles.set(arg.value, 'local_write')
           if (param.direction === 'inout' && !arg.isOutput) roles.set(arg.value, 'local_inout')
         }
@@ -311,6 +348,7 @@ function inspectCallBindings(upstream, request) {
             break
           case 'AssignmentStatement':
             if (simpleAccess(node.target)) roles.set(node.target, 'local_write')
+            markIndices(node.target)
             markRead(node.value)
             break
           case 'IfStatement': case 'ElsifClause': case 'WhileStatement': case 'RepeatStatement':
@@ -330,9 +368,14 @@ function inspectCallBindings(upstream, request) {
         const call = resolveCall(node)
         if (!call) return
         resolvedCalls.set(node, call)
+        if (call.receiver) {
+          callReceivers.add(call.receiver)
+          markIndices(call.receiver)
+        }
         qualifyArguments(call, node)
       })
       compiler.walkAST(statement, node => {
+        if (callReceivers.has(node)) return
         if (simpleAccess(node) && node.resolvedType) {
           const global = bindGlobal(globals, owner, scope, node)
           const role = roles.get(node)
@@ -341,7 +384,15 @@ function inspectCallBindings(upstream, request) {
             return
           }
         }
-        if (bare(node) && node.resolvedType) {
+        if (node.kind === 'VariableExpression' && !bare(node) && aggregateAccess(node) && roles.has(node)) {
+          const symbol = local(node.name)
+          const role = roles.get(node)
+          if (symbol && ['local_read', 'local_write', 'local_inout'].includes(role)) {
+            add(role.replace('local_', 'local_part_'), symbol.name, node)
+            return
+          }
+        }
+        if (bare(node) && (node.resolvedType || indexReads.has(node))) {
           const symbol = local(node.name)
           if (symbol && !symbol.declaration.type.isReference &&
               symbol.declaration.type.referenceKind === 'none' &&

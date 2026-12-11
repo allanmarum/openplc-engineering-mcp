@@ -722,3 +722,57 @@ def test_native_selected_library_function_and_fb(project: Path, monkeypatch: pyt
     assert changed_pool.snapshot is None
     assert not changed_pool.libraries
     assert changed_pool.status.startswith("incomplete")
+
+
+
+def test_native_array_fb_instance_and_aggregate_access(project: Path) -> None:
+    blocks = project / "pous/function-blocks"
+    blocks.mkdir()
+    (blocks / "DriveBlock.st").write_text(
+        "FUNCTION_BLOCK DriveBlock\nVAR_INPUT\n    Enable : BOOL;\nEND_VAR\n"
+        "VAR_OUTPUT\n    Running : BOOL;\nEND_VAR\n"
+        "Running := Enable;\nEND_FUNCTION_BLOCK\n"
+    )
+    (project / "datatypes/SampleData.dt").write_text(
+        "TYPE\nSampleData : STRUCT\n    reading : INT;\nEND_STRUCT;\nEND_TYPE\n"
+    )
+    (project / "datatypes/SampleArray.dt").write_text(
+        "TYPE\nSampleArray : ARRAY [0..1] OF SampleData;\nEND_TYPE\n"
+    )
+    main = project / "pous/programs/main.st"
+    main.write_text(
+        "PROGRAM main\nVAR\n    drives : ARRAY[0..1] OF DriveBlock;\n"
+        "    samples : SampleArray;\n    sample : SampleData;\n"
+        "    idx : INT;\n    delta : INT;\n    ready : BOOL;\n"
+        "    running : BOOL;\nEND_VAR\n"
+        "drives[idx](Enable := ready, Running => running);\n"
+        "samples[idx].reading := delta;\n"
+        "delta := samples[idx].reading;\n"
+        "sample.reading := delta;\n"
+        "delta := sample.reading;\nEND_PROGRAM\n"
+    )
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    def sites(name: str) -> list[tuple[str, str, int | None, int | None]]:
+        result = find_references(str(project), name)
+        return [(s["kind"], s["resolution"], s["line"], s["column"]) for s in result["references"]]
+
+    assert sites("DriveBlock") == [("call", "resolved", 1, 1)]
+    assert sites("main.drives") == [("call", "resolved", 1, 1)]
+    assert sites("main.idx") == [
+        ("read", "resolved", 1, 8), ("read", "resolved", 2, 9), ("read", "resolved", 3, 18),
+    ]
+    assert sites("main.ready") == [("read", "resolved", 1, 23)]
+    assert sites("main.running") == [
+        ("unresolved", "unresolved", 1, 30), ("write", "resolved", 1, 41),
+    ]
+    assert sites("main.samples") == [("write", "resolved", 2, 1), ("read", "resolved", 3, 10)]
+    assert sites("main.sample") == [("write", "resolved", 4, 1), ("read", "resolved", 5, 10)]
+    calls = find_references(str(project), "DriveBlock")["references"]
+    deps = get_dependencies(str(project), "main")
+    assert [edge["site"] for edge in deps["dependencies"]
+            if edge["target"] == "DriveBlock" and edge["kind"] == "call"] == calls
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    main.write_text(main.read_text().replace("drives[idx]", "drives[2]"))
+    assert not any(s["resolution"] == "resolved" and s["kind"] == "call"
+                   for s in find_references(str(project), "DriveBlock")["references"])

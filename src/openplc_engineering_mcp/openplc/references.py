@@ -10,7 +10,11 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.datatypes import list_datatypes
 from openplc_engineering_mcp.openplc.graphical import DomainGraph, parse_pou_envelope
-from openplc_engineering_mcp.openplc.lexical import blank_trivia, find_identifier_occurrences
+from openplc_engineering_mcp.openplc.lexical import (
+    blank_trivia,
+    find_identifier_occurrences,
+    tokenize_qualified_names,
+)
 from openplc_engineering_mcp.openplc.native_catalog import builtin_catalog
 from openplc_engineering_mcp.openplc.native_configuration import inspect_gvls
 from openplc_engineering_mcp.openplc.native_project import (
@@ -893,6 +897,7 @@ def _qualify_local_site(
             roles: dict[str, ReferenceKind] = {
                 "fb_instance": "call", "library_fb_instance": "call",
                 "local_read": "read", "local_write": "write", "local_inout": "write",
+                "local_part_read": "read", "local_part_write": "write", "local_part_inout": "write",
             }
             site["kind"] = roles[binding.kind]
             site["resolution"] = "resolved"
@@ -901,7 +906,9 @@ def _qualify_local_site(
                 site["notes"].append(f'Native project FB type: "{binding.target}".')
             if binding.kind == "library_fb_instance":
                 site["notes"].append(f'Native selected library FB type: "{binding.target}".')
-            if binding.kind == "local_inout":
+            if binding.kind.startswith("local_part_"):
+                site["notes"].append("Access to a native-validated element/member, not the entire aggregate.")
+            if binding.kind in ("local_inout", "local_part_inout"):
                 site["notes"].append(
                     "Native VAR_IN_OUT binding permits both reading and writing this actual."
                 )
@@ -1081,7 +1088,18 @@ def find_references(
                     _casefold_equal(binding.name, local_target[1])
                 ):
                     scoped_bindings.setdefault((binding.line, binding.column), []).append(binding)
-        for start, end, matched_text in _scan_target_occurrences(body_text, scan_name, scan_canonical):
+        occurrences = _scan_target_occurrences(body_text, scan_name, scan_canonical)
+        if local_target is not None:
+            # The generic lexical scanner reports the last segment of a
+            # dotted chain. Scoped aggregate navigation also needs its root.
+            # Only native scope/path evidence promotes these extra candidates.
+            roots = [
+                (token.start, token.start + len(token.parts[0]), token.parts[0])
+                for token in tokenize_qualified_names(body_text)
+                if len(token.parts) > 1 and _casefold_equal(token.parts[0], scan_name)
+            ]
+            occurrences = sorted(set(occurrences + roots))
+        for start, end, matched_text in occurrences:
             line, column = _offset_to_line_col(body_text, start)
             if (line, column) in native_positions:
                 continue
@@ -1096,7 +1114,7 @@ def find_references(
                 _qualify_local_site(local_site, matches, local_target[1], target_resolution, index)
                 references.append(local_site)
                 if (local_site["resolution"] == "resolved" and len(matches) == 1
-                        and matches[0].kind == "local_inout"):
+                        and matches[0].kind in ("local_inout", "local_part_inout")):
                     references.append({**local_site, "kind": "read"})
                 continue
             site = _refine_textual_site(
