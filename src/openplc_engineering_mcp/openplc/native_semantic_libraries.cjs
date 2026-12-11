@@ -153,4 +153,37 @@ function qualifiedLibraryLineage(upstream, symbols, ast, symbolTables) {
   }
 }
 
-module.exports = { prepareLibraries, qualifyLibrarySymbols, qualifiedLibraryLineage }
+// Older archives without exported member inventories cannot prove lookup.
+// Retain the native declaration itself, and do not fall through an
+// inaccessible, abstract or ambiguous nearest method.
+function qualifyLibraryMethods(symbols, lineage) {
+  const methods = new Map()
+  for (const [key, { identity, symbol }] of symbols) {
+    if (identity.kind !== 'library_fb_instance' || !symbol.membersExported) continue
+    for (const method of symbol.declaration.methods) {
+      const name = upper(method.name)
+      if (!identifier(method.name) || method.visibility !== 'PUBLIC' || method.isAbstract ||
+          symbol.declaration.methods.filter(m => upper(m.name) === name).length !== 1) continue
+      methods.set(key + '.' + name, {
+        method, identity: { kind: 'library_method',
+          name: identity.name + '.' + method.name, library: identity.library, version: identity.version },
+      })
+    }
+  }
+  const resolve = (typeName, methodName) => {
+    const chain = lineage(typeName)
+    if (!chain || chain[0].isAbstract ||
+        chain.some(block => !symbols.get(upper(block.name)).symbol.membersExported)) return null
+    for (const block of chain) {
+      const matches = block.methods.filter(m => upper(m.name) === upper(methodName))
+      if (!matches.length) continue
+      const qualified = methods.get(upper(block.name) + '.' + upper(methodName))
+      return matches.length === 1 && qualified?.method === matches[0]
+        ? { ...qualified, chain } : null
+    }
+    return null
+  }
+  return { methods, resolve }
+}
+
+module.exports = { prepareLibraries, qualifyLibrarySymbols, qualifiedLibraryLineage, qualifyLibraryMethods }

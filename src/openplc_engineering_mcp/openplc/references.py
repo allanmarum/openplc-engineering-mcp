@@ -793,7 +793,7 @@ def _native_library_sites(
             ],
         }
         for binding in _native_scoped_sites(evidence, pou["path"], content)
-        if binding.kind in ("library_function", "library_fb_instance")
+        if binding.kind in ("library_function", "library_fb_instance", "library_method")
         and binding.target is not None and _casefold_equal(binding.target, target)
     ]
 
@@ -943,7 +943,7 @@ def _qualify_local_site(
                 site["notes"] = ["Native local declaration binding confirmed; access role is incomplete."]
                 return
             roles: dict[str, ReferenceKind] = {
-                "fb_instance": "call", "library_fb_instance": "call",
+                "fb_instance": "call", "library_fb_instance": "call", "library_method": "call",
                 "local_read": "read", "local_write": "write", "local_inout": "write",
                 "local_part_read": "read", "local_part_write": "write", "local_part_inout": "write",
             }
@@ -954,6 +954,8 @@ def _qualify_local_site(
                 site["notes"].append(f'Native project FB type: "{binding.target}".')
             if binding.kind == "library_fb_instance":
                 site["notes"].append(f'Native selected library FB type: "{binding.target}".')
+            if binding.kind == "library_method":
+                site["notes"].append(f'Native selected library method: "{binding.target}".')
             if binding.kind.startswith("local_part_"):
                 site["notes"].append("Access to a native-validated element/member, not the entire aggregate.")
             if binding.kind in ("local_inout", "local_part_inout"):
@@ -1138,6 +1140,9 @@ def find_references(
             if len(library_targets) == 1 else []
         )
         references.extend(library_sites)
+        # A qualified archive callable is not a lexical last-segment search.
+        if "::" in target_case:
+            continue
         if local_target is not None and target_resolution == "resolved":
             references.extend(_native_member_sites(
                 call_evidence, pou, content, target_canonical, "local_variable", local_target[0]["path"],
@@ -1182,7 +1187,7 @@ def find_references(
         scoped_bindings: dict[tuple[int, int], list[NativeScopedSite]] = {}
         if local_target is not None:
             for binding in _native_scoped_sites(call_evidence, pou["path"], content):
-                if (binding.kind in ("fb_instance", "library_fb_instance")
+                if (binding.kind in ("fb_instance", "library_fb_instance", "library_method")
                         or binding.kind.startswith("local_")) and (
                     _casefold_equal(binding.name, local_target[1])
                 ):
@@ -1410,7 +1415,7 @@ def _dependency_edges_for_names(
 
     library_targets = {
         binding.target for binding in _native_scoped_sites(call_evidence, source["path"], content)
-        if binding.kind in ("library_function", "library_fb_instance") and binding.target is not None
+        if binding.kind in ("library_function", "library_fb_instance", "library_method") and binding.target is not None
         and binding.target.casefold() in requested
     }
     for target in sorted(library_targets, key=str.casefold):

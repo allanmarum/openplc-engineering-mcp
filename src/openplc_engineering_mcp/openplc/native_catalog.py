@@ -153,6 +153,7 @@ class SemanticArchive:
     version: str
     source: str
     pous: tuple[tuple[str, str], ...]
+    methods: tuple[tuple[str, str], ...] = ()
 
 
 def select_semantic_archives(
@@ -189,5 +190,7 @@ def select_semantic_archives(
         remaining -= len(raw)
         if remaining < 0:
             raise ToolError("Selected semantic library archives exceed the size limit")
-        archives.append(SemanticArchive(name, archive.version, raw.decode("utf-8"), archive.pous))
+        archives.append(SemanticArchive(
+            name, archive.version, raw.decode("utf-8"), archive.pous, archive.methods,
+        ))
     return pool, tuple(archives)

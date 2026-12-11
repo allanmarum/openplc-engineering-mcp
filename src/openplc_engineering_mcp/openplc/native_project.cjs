@@ -6,7 +6,9 @@ const { inspectPouHeader, projectVariable, projectDatatype } = require('./native
 const { libraryReferences, projectCallableSignatures } = require('./native_catalog.cjs')
 const { inspectExecution, inspectGlobals, inspectGvls, inspectIO, projectCommunication } = require('./native_configuration.cjs')
 const { prepareContext, validateContext, bindGlobal } = require('./native_semantic_context.cjs')
-const { prepareLibraries, qualifyLibrarySymbols, qualifiedLibraryLineage } = require('./native_semantic_libraries.cjs')
+const {
+  prepareLibraries, qualifyLibrarySymbols, qualifiedLibraryLineage, qualifyLibraryMethods,
+} = require('./native_semantic_libraries.cjs')
 const { createAccessResolver } = require('./native_semantic_access.cjs')
 
 // Use the pinned analyzer on the exact persisted ST source set. Keep the
@@ -97,10 +99,13 @@ function inspectCallBindings(upstream, request) {
   const { ast, symbolTables, stdFunctionRegistry } = result
   const librarySymbols = qualifyLibrarySymbols(libraries, ast, symbolTables)
   const libraryLineage = qualifiedLibraryLineage(upstream, librarySymbols, ast, symbolTables)
-  if (librarySymbols.size > 10000) return unsupported('Native library callable projection exceeds its result limit')
+  const libraryMethods = qualifyLibraryMethods(librarySymbols, libraryLineage)
+  if (librarySymbols.size + libraryMethods.methods.size > 10000) {
+    return unsupported('Native library callable projection exceeds its result limit')
+  }
   const { bindCallArguments, declaredCallParams, functionParamRequired, instanceCallParams } =
     upstream('strucpp/dist/semantic/call-binding.js')
-  const { stripEnEno } = upstream('strucpp/dist/ast-utils.js')
+  const { stripEnEno, bareVariableNames, lineageMembers } = upstream('strucpp/dist/ast-utils.js')
   const byPath = new Map(expected.map(p => [p.path, p]))
   const declarations = [...ast.programs, ...ast.functions, ...ast.functionBlocks]
   // The compiler's symbol table can replace an existing declaration. Check
@@ -284,8 +289,52 @@ function inspectCallBindings(upstream, request) {
     // Qualify a callee once before binding its actual arguments. Reuse the
     // pinned compiler's argument binder and declaration/instance signature
     // helpers rather than recreating IEC parameter ordering or EN/ENO rules.
+    const resolveMethod = node => {
+      let instance, typeName, methodName, receiver
+      if (node.kind === 'FunctionCallExpression' && !node.instance) {
+        const parts = node.functionName.split('.')
+        if (parts.length !== 2) return null
+        instance = local(parts[0])
+        methodName = parts[1]
+        typeName = instance?.declaration.type.name
+      } else if (node.kind === 'MethodCallExpression' && node.object.kind === 'VariableExpression') {
+        receiver = node.object
+        instance = local(receiver.name)
+        const accessPath = access.resolve(receiver, instance)
+        // The native checker uses the annotated elementary type name for
+        // access-path receivers. Do not infer a different callee from the
+        // path if the compiler did not qualify that exact leaf.
+        if (!accessPath || accessPath.type.arrayDimensions || accessPath.type.elementTypeName ||
+            receiver.resolvedType?.typeKind !== 'elementary' ||
+            receiver.resolvedType.name.toUpperCase() !== accessPath.type.name.toUpperCase()) return null
+        typeName = accessPath.type.name
+        methodName = node.methodName
+      } else return null
+      const type = instance?.declaration.type
+      if (!instance || instance.kind !== 'variable' || !typeName || type.isReference ||
+          type.referenceKind !== 'none' || type.inlineDefinition ||
+          (!receiver && (type.arrayDimensions || type.elementTypeName || instance.type?.typeKind === 'array'))) {
+        return null
+      }
+      const qualified = libraryMethods.resolve(typeName, methodName)
+      if (!qualified) return null
+      const method = qualified.method
+      if (method.returnType ? !node.resolvedType : !statementCalls.has(node)) return null
+      // Match the native checker for linked-library methods.
+      const members = lineageMembers(qualified.chain).variables
+      const params = declaredCallParams(method.varBlocks, (decl, direction) =>
+        direction === 'inout' || (direction === 'input' &&
+          (decl.initialValue === undefined ||
+            [...bareVariableNames(decl.initialValue)].some(name => members.has(name)))))
+      return { kind: 'library_method', name: instance.name, target: qualified.identity,
+        receiver, params, args: stripEnEno(node.arguments) }
+    }
     const resolveCall = node => {
-      if (node.kind !== 'FunctionCallExpression' || node.functionName.includes('.')) return null
+      if (node.kind === 'MethodCallExpression' ||
+          (node.kind === 'FunctionCallExpression' && node.functionName.includes('.'))) {
+        return resolveMethod(node)
+      }
+      if (node.kind !== 'FunctionCallExpression') return null
       const instance = local(node.functionName)
       if (instance) {
         const type = instance.declaration.type
@@ -466,7 +515,7 @@ function inspectCallBindings(upstream, request) {
           return
         }
         const call = resolvedCalls.get(node)
-        if (call) add(call.kind, call.name, node, call.target)
+        if (call) add(call.kind, call.name, call.receiver || node, call.target)
       })
       if (bindings.length + memberBindings.length > limit) {
         return unsupported('Native reference projection exceeds its result limit')
@@ -474,7 +523,9 @@ function inspectCallBindings(upstream, request) {
     }
   }
   return { status: 'analyzed', reason: 'Scoped project calls, datatype and variable references in an error-free ST source set',
-    bindings, typeBindings, memberBindings, librarySymbols: [...librarySymbols.values()].map(item => item.identity) }
+    bindings, typeBindings, memberBindings, librarySymbols: [
+      ...librarySymbols.values(), ...libraryMethods.methods.values(),
+    ].map(item => item.identity) }
 }
 
 // The optional whole-project probe retains the existing native AST search

@@ -67,6 +67,7 @@ class LibraryArchive:
     name: str
     version: str
     pous: tuple[tuple[str, str], ...]
+    methods: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -106,7 +107,17 @@ def _native_archive(raw: bytes, path: Path) -> tuple[LibraryArchive, set[str]]:
         raise ToolError("Invalid native library callable inventory")
     if not isinstance(symbols, list) or not all(isinstance(item, str) and item for item in symbols):
         raise ToolError("Invalid native library exported symbols")
-    return LibraryArchive(name, version, tuple((pou["name"], pou["type"]) for pou in pous)), set(symbols)
+    methods = model.get("methods", [])
+    if not isinstance(methods, list) or not all(
+        isinstance(method, dict) and isinstance(method.get("owner"), str)
+        and isinstance(method.get("name"), str)
+        for method in methods
+    ):
+        raise ToolError("Invalid native library method inventory")
+    return LibraryArchive(
+        name, version, tuple((pou["name"], pou["type"]) for pou in pous),
+        tuple((method["owner"], method["name"]) for method in methods),
+    ), set(symbols)
 
 
 def _walk_error(exc: OSError) -> None:

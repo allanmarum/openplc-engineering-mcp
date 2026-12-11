@@ -17,7 +17,11 @@ function archiveMetadata(archive) {
     ...(manifest.globals || []).map(global => global.name),
     ...Object.keys(archive.globalConstants || {}),
   ]
-  return { name: manifest.name, version: manifest.version, pous, symbols }
+  // Private inventory, not top-level POU or mutation namespace identities.
+  const methods = manifest.functionBlocks.flatMap(fb =>
+    (fb.methods || []).filter(m => m.visibility === 'PUBLIC' && !m.isAbstract)
+      .map(m => ({ owner: fb.name, name: m.name })))
+  return { name: manifest.name, version: manifest.version, pous, symbols, methods }
 }
 
 function libraryCatalog(upstream, archive) {

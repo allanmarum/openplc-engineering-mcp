@@ -270,7 +270,7 @@ def inspect_native_project(
 ScopedKind = Literal[
     "fb_instance", "local_read", "local_write", "local_inout", "local_reference",
     "local_part_read", "local_part_write", "local_part_inout",
-    "global_read", "global_write", "global_inout", "library_function", "library_fb_instance",
+    "global_read", "global_write", "global_inout", "library_function", "library_fb_instance", "library_method",
 ]
 
 
@@ -298,7 +298,7 @@ class NativeLibraryCallable:
     library: str
     version: str
     name: str
-    kind: Literal["library_function", "library_function_block"]
+    kind: Literal["library_function", "library_function_block", "library_method"]
 
     @property
     def qualified_name(self) -> str:
@@ -431,6 +431,10 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
             (archive.name, archive.version, name.casefold(), kind)
             for archive in selected for name, kind in archive.pous
         }
+        allowed.update(
+            (archive.name, archive.version, f"{owner}.{name}".casefold(), "method")
+            for archive in selected for owner, name in archive.methods
+        )
         library_index: dict[tuple[str, str, str, str], NativeLibraryCallable] = {}
 
         def library_identity(value: Any) -> NativeLibraryCallable:
@@ -439,14 +443,23 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
             ):
                 raise ToolError("Invalid native library callable identity")
             native_kind = value["kind"]
-            if native_kind not in {"library_function", "library_fb_instance"}:
+            if native_kind not in {"library_function", "library_fb_instance", "library_method"}:
                 raise ToolError("Invalid native library callable kind")
-            archive_kind = "function" if native_kind == "library_function" else "function-block"
+            archive_kind = (
+                "function" if native_kind == "library_function"
+                else "method" if native_kind == "library_method" else "function-block"
+            )
             key = (value["library"], value["version"], value["name"].casefold(), archive_kind)
-            if key not in allowed or not value["name"].isidentifier() or "::" in value["library"]:
+            parts = value["name"].split(".")
+            if (
+                key not in allowed or "::" in value["library"]
+                or len(parts) != (2 if native_kind == "library_method" else 1)
+                or not all(part.isidentifier() for part in parts)
+            ):
                 raise ToolError("Native callable is not in the verified selected archive")
-            kind: Literal["library_function", "library_function_block"] = (
-                "library_function" if native_kind == "library_function" else "library_function_block"
+            kind: Literal["library_function", "library_function_block", "library_method"] = (
+                "library_function" if native_kind == "library_function"
+                else "library_method" if native_kind == "library_method" else "library_function_block"
             )
             return NativeLibraryCallable(value["library"], value["version"], value["name"], kind)
 
@@ -487,7 +500,7 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
             if kind not in {
                 "fb_instance", "local_read", "local_write", "local_inout", "local_reference",
                 "local_part_read", "local_part_write", "local_part_inout",
-                "library_function", "library_fb_instance", *global_kinds,
+                "library_function", "library_fb_instance", "library_method", *global_kinds,
             }:
                 raise ToolError("Invalid native scoped reference kind")
             target_name = None
@@ -503,12 +516,14 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                         or target_path.stem != target["name"] or target_path.suffix.lower() != ".st"):
                     raise ToolError("Invalid native FB declaration identity")
                 target_name = target["name"]
-            if kind in {"library_function", "library_fb_instance"}:
+            if kind in {"library_function", "library_fb_instance", "library_method"}:
                 identity = library_identity(binding.get("target"))
                 key = (identity.library, identity.version, identity.name.casefold(), identity.kind)
                 if library_index.get(key) != identity or (
                     kind == "library_function" and identity.kind != "library_function"
-                ) or (kind == "library_fb_instance" and identity.kind != "library_function_block"):
+                ) or (kind == "library_fb_instance" and identity.kind != "library_function_block") or (
+                    kind == "library_method" and identity.kind != "library_method"
+                ):
                     raise ToolError("Unverified native library call target")
                 if kind == "library_function" and name.casefold() != identity.name.casefold():
                     raise ToolError("Native function token differs from archive declaration")
