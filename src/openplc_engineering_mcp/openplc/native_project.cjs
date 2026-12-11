@@ -198,7 +198,7 @@ function inspectCallBindings(upstream, request) {
     }
     const access = createAccessResolver(upstream, ast, typeNames, projectBlock, local,
       libraries?.reserved || new Set())
-    const aggregateAccess = node => node?.resolvedType &&
+    const aggregateAccess = node => node?.kind === 'VariableExpression' && node.resolvedType &&
       access.resolve(node, local(node.name))
     const simpleAccess = node => bare(node) || (node && node.kind === 'VariableExpression' &&
       !node.instancePath && !node.typedLiteral && !node.isDereference && !node.subscripts.length &&
@@ -223,7 +223,8 @@ function inspectCallBindings(upstream, request) {
     const callReceivers = new Set()
     const indexReads = new Set()
     const markIndices = expression => {
-      const path = access.resolve(expression, local(expression?.name))
+      if (expression?.kind !== 'VariableExpression') return
+      const path = access.resolve(expression, local(expression.name))
       for (const index of path?.indices || []) {
         // For FB-array receivers only, the native checker may not annotate
         // a simple integer index. Its native scoped symbol is checked above.

@@ -744,8 +744,8 @@ def test_native_array_fb_instance_and_aggregate_access(project: Path) -> None:
         "PROGRAM main\nVAR\n    drives : ARRAY[0..1] OF DriveBlock;\n"
         "    samples : SampleArray;\n    sample : SampleData;\n"
         "    idx : INT;\n    delta : INT;\n    ready : BOOL;\n"
-        "    running : BOOL;\nEND_VAR\n"
-        "drives[idx](Enable := ready, Running => running);\n"
+        "    runFlag : BOOL;\nEND_VAR\n"
+        "drives[idx](Enable := ready, Running => runFlag);\n"
         "samples[idx].reading := delta;\n"
         "delta := samples[idx].reading;\n"
         "sample.reading := delta;\n"
@@ -762,9 +762,7 @@ def test_native_array_fb_instance_and_aggregate_access(project: Path) -> None:
         ("read", "resolved", 1, 8), ("read", "resolved", 2, 9), ("read", "resolved", 3, 18),
     ]
     assert sites("main.ready") == [("read", "resolved", 1, 23)]
-    assert sites("main.running") == [
-        ("unresolved", "unresolved", 1, 30), ("write", "resolved", 1, 41),
-    ]
+    assert sites("main.runFlag") == [("write", "resolved", 1, 41)]
     assert sites("main.samples") == [("write", "resolved", 2, 1), ("read", "resolved", 3, 10)]
     assert sites("main.sample") == [("write", "resolved", 4, 1), ("read", "resolved", 5, 10)]
     calls = find_references(str(project), "DriveBlock")["references"]

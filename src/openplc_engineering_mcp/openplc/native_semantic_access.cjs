@@ -44,6 +44,7 @@ function createAccessResolver(upstream, ast, typeNames, projectBlock, local, res
       return plain(symbol?.declaration.type) && symbol.type &&
         isTypeInCategory(symbol.type, 'ANY_INT')
     }
+    if (index.kind === 'UnaryExpression' && index.operator === '-') return indexType(index.operand)
     return index.kind === 'LiteralExpression' && index.literalType === 'INT'
   }
   const resolve = (node, symbol) => {
@@ -65,8 +66,7 @@ function createAccessResolver(upstream, ast, typeNames, projectBlock, local, res
           const constant = evalIntConst(index)
           if (constant !== undefined) {
             if (!Number.isSafeInteger(constant) || constant < shape.dims[i].start ||
-                constant > shape.dims[i].end ||
-                (index.resolvedType && !indexType(index))) return null
+                constant > shape.dims[i].end || !indexType(index)) return null
           } else if (!indexType(index)) return null
           indices.push(index)
         }
