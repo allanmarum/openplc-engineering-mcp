@@ -11,6 +11,7 @@ const {
 } = require('./native_semantic_libraries.cjs')
 const { createAccessResolver } = require('./native_semantic_access.cjs')
 const { prepareGraphs, directVariableBindings } = require('./native_semantic_graph.cjs')
+const { blockBindings, graphProjectInterfaces } = require('./native_semantic_graph_blocks.cjs')
 
 // Use the pinned analyzer on the exact persisted ST source set. Keep the
 // existing persisted-file coordinate convention separate from MCP body sites.
@@ -96,7 +97,12 @@ function inspectCallBindings(upstream, request) {
   const context = prepareContext(upstream, schemas, resource, data.globalVariableLists === undefined ? [] : data.globalVariableLists,
     expected.map(p => p.language === 'st' ? p : { ...p, body: '' }))
   if (context?.unsupported) return unsupported(context.unsupported)
-  const libraries = prepareLibraries(upstream, refs, libraryArchives)
+  // A concrete library block in a graph needs the same native bundled
+  // archive context as the Editor build. Keep the existing ST-only path.
+  const graphNeedsLibraries = [...graphContext.models.values()].some(model =>
+    model.rungs.some(rung => rung.nodes.some(node => node.type === 'block' &&
+      !expected.some(p => p.name.toUpperCase() === node.data?.variant?.name?.toUpperCase?.()))))
+  const libraries = prepareLibraries(upstream, refs, libraryArchives, graphNeedsLibraries)
   if (libraries?.unsupported) return unsupported(libraries.unsupported)
   const { compiler, result, locate } = analyzeSources(
     upstream, raw, context, libraries?.archives || [], graphContext.stubs)
@@ -156,6 +162,10 @@ function inspectCallBindings(upstream, request) {
   const typeBindings = []
   const memberBindings = []
   const graphBindings = []
+  const graphBlocks = []
+  const graphInterfaces = mixed ? graphProjectInterfaces(upstream, expected) : []
+  const builtinBlocks = graphNeedsLibraries && libraries
+    ? qualifyLibrarySymbols({ unique: libraries.builtinBlocks }, ast, symbolTables) : new Map()
   const limit = 10000
   // Return a physical owner and actual native declaration identity. These
   // relationships navigate to an interface/structure member; none grants
@@ -219,8 +229,15 @@ function inspectCallBindings(upstream, request) {
     typeBindings.push(...referenced.values())
     if (typeBindings.length > limit) return unsupported('Native datatype projection exceeds its result limit')
     if (graphContext.models.has(path)) {
-      graphBindings.push(...directVariableBindings(upstream, graphContext.models.get(path), path, owner, scope))
-      if (graphBindings.length > limit) return unsupported('Native graph reference projection exceeds its result limit')
+      const model = graphContext.models.get(path)
+      graphBindings.push(...directVariableBindings(upstream, model, path, owner, scope))
+      graphBlocks.push(...blockBindings(upstream, model, path, owner, scope, {
+        symbolTables, ast, owners, byPath, locate, memberTarget, graphInterfaces,
+        librarySymbols, builtinBlocks, libraries, stdFunctionRegistry,
+      }))
+      if (graphBindings.length + graphBlocks.reduce((n, block) => n + 1 + block.pins.length, 0) > limit) {
+        return unsupported('Native graph reference projection exceeds its result limit')
+      }
       // Synthetic bodies are never persisted body sites.
       continue
     }
@@ -540,9 +557,9 @@ function inspectCallBindings(upstream, request) {
     }
   }
   return { status: 'analyzed', reason: mixed
-    ? 'Scoped ST bodies and verified native LD/FBD signatures/direct variable nodes'
+    ? 'Scoped ST bodies and verified native LD/FBD signatures, variable nodes and concrete block bindings'
     : 'Scoped project calls, datatype and variable references in an error-free ST source set',
-    bindings, typeBindings, memberBindings, graphBindings, librarySymbols: [
+    bindings, typeBindings, memberBindings, graphBindings, graphBlocks, librarySymbols: [
       ...librarySymbols.values(), ...libraryMethods.methods.values(),
     ].map(item => item.identity) }
 }

@@ -38,9 +38,11 @@ function bundledSources(upstream) {
   return sources
 }
 
-function prepareLibraries(upstream, refs, supplied) {
+function prepareLibraries(upstream, refs, supplied, includeBundled = false) {
   const unsupported = reason => ({ unsupported: reason })
-  if (!refs.length) return supplied?.length ? unsupported('Unexpected semantic library archive') : null
+  if (!refs.length && !includeBundled) {
+    return supplied?.length ? unsupported('Unexpected semantic library archive') : null
+  }
   if (!Array.isArray(supplied) || supplied.length !== refs.length) {
     return unsupported('Explicit semantic library archives are unavailable')
   }
@@ -74,6 +76,7 @@ function prepareLibraries(upstream, refs, supplied) {
   const explicit = new Set(installed.map(entry => entry.archive))
   const names = new Map()
   const symbols = new Map()
+  const builtinBlocks = new Map()
   const add = (name, entry) => {
     const key = upper(name)
     names.set(key, (names.get(key) || 0) + 1)
@@ -85,9 +88,12 @@ function prepareLibraries(upstream, refs, supplied) {
       ['library_function', manifest.functions],
       ['library_fb_instance', manifest.functionBlocks],
     ]) {
-      for (const entry of entries) add(entry.name, explicit.has(archive)
-        ? { kind, name: entry.name, library: manifest.name, version: manifest.version }
-        : null)
+      for (const entry of entries) {
+        const identity = { kind, name: entry.name, library: manifest.name, version: manifest.version }
+        add(entry.name, explicit.has(archive) ? identity : null)
+        if (!explicit.has(archive) && manifest.isBuiltin && kind === 'library_fb_instance' &&
+            !entry.implementation) builtinBlocks.set(upper(entry.name), identity)
+      }
     }
     for (const entry of [...manifest.types, ...(manifest.globals || []), ...(manifest.interfaces || [])]) {
       add(entry.name, null)
@@ -102,7 +108,9 @@ function prepareLibraries(upstream, refs, supplied) {
       throw new Error('Bundled semantic archive inventory changed during inspection')
     }
   }
-  return { archives: active.archives, unique, reserved: new Set(names.keys()), verify }
+  return { archives: active.archives, unique,
+    builtinBlocks: new Map([...builtinBlocks].filter(([key]) => names.get(key) === 1)),
+    reserved: new Set(names.keys()), verify }
 }
 
 // Project declarations may replace native library registrations. Remove all

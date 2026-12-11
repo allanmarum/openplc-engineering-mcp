@@ -42,7 +42,9 @@ function prepareGraphs(upstream, raw, expected) {
         rungs.some(rung => !rung.id || !unique(rung.nodes.map(n => n.id)) ||
           rung.nodes.some(n => !n.id))) throw new Error('Ambiguous native graph identity')
     const nodeCount = rungs.reduce((total, rung) => total + rung.nodes.length, 0)
-    if (nodeCount * p.interface.variables.length > 1000000) {
+    const edgeCount = rungs.reduce((total, rung) => total + rung.edges.length, 0)
+    if (nodeCount * p.interface.variables.length > 1000000 ||
+        nodeCount * edgeCount > 1000000) {
       throw new Error('Native graph impact work exceeds its limit')
     }
     stubs.set(e.path, serializePouSignatureToST(p))
