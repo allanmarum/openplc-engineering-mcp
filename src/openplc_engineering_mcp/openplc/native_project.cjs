@@ -6,7 +6,7 @@ const { inspectPouHeader, projectVariable, projectDatatype } = require('./native
 const { libraryReferences, projectCallableSignatures } = require('./native_catalog.cjs')
 const { inspectExecution, inspectGlobals, inspectGvls, inspectIO, projectCommunication } = require('./native_configuration.cjs')
 const { prepareContext, validateContext, bindGlobal } = require('./native_semantic_context.cjs')
-const { prepareLibraries, qualifyLibrarySymbols } = require('./native_semantic_libraries.cjs')
+const { prepareLibraries, qualifyLibrarySymbols, qualifiedLibraryLineage } = require('./native_semantic_libraries.cjs')
 const { createAccessResolver } = require('./native_semantic_access.cjs')
 
 // Use the pinned analyzer on the exact persisted ST source set. Keep the
@@ -96,6 +96,7 @@ function inspectCallBindings(upstream, request) {
   if (globals?.unsupported) return unsupported(globals.unsupported)
   const { ast, symbolTables, stdFunctionRegistry } = result
   const librarySymbols = qualifyLibrarySymbols(libraries, ast, symbolTables)
+  const libraryLineage = qualifiedLibraryLineage(upstream, librarySymbols, ast, symbolTables)
   if (librarySymbols.size > 10000) return unsupported('Native library callable projection exceeds its result limit')
   const { bindCallArguments, declaredCallParams, functionParamRequired, instanceCallParams } =
     upstream('strucpp/dist/semantic/call-binding.js')
@@ -304,22 +305,25 @@ function inspectCallBindings(upstream, request) {
           return null
         }
         const fb = symbolTables.lookupFunctionBlock(typeName)
-        if (!fb || fb.declaration.extends || fb.declaration.implements?.length ||
-            fb.declaration.isAbstract) return null
+        if (!fb || fb.declaration.isAbstract) return null
         const archive = librarySymbols.get(typeName.toUpperCase())
         let kind, target
+        let lineage = [fb.declaration]
         if (archive && archive.symbol === fb && archive.identity.kind === 'library_fb_instance') {
+          lineage = libraryLineage(typeName)
+          if (!lineage) return null
           kind = 'library_fb_instance'
           target = archive.identity
         } else {
           if (!ast.functionBlocks.includes(fb.declaration) || fb.libraryName ||
+              fb.declaration.extends || fb.declaration.implements?.length ||
               libraries?.reserved.has(typeName.toUpperCase())) return null
           const location = locate(fb.declaration.sourceSpan)
           if (!location || owners.get(location.path) !== fb.declaration) return null
           kind = 'fb_instance'
           target = { name: byPath.get(location.path).name, path: location.path }
         }
-        const signature = instanceCallParams([declaredCallParams(fb.declaration.varBlocks)])
+        const signature = instanceCallParams(lineage.map(block => declaredCallParams(block.varBlocks)))
         const ownsEnEno = signature.params.some(p => p.name === 'EN' || p.name === 'ENO')
         return { kind, name: instance.name, target, receiver: node.instance,
           params: signature.params, positionalParams: signature.positionalParams,
@@ -362,7 +366,7 @@ function inspectCallBindings(upstream, request) {
         calleeLabel: call.name,
         ...(call.positionalParams === undefined ? {} : { positionalParams: call.positionalParams }),
       })
-      if (bound.diagnostics.length) return
+      if (bound.diagnostics.length) return false
       bound.slots.forEach((arg, index) => {
         if (!arg) return
         const param = call.params[index]
@@ -391,6 +395,7 @@ function inspectCallBindings(upstream, request) {
           if (param.direction === 'inout' && !arg.isOutput) roles.set(arg.value, 'local_inout')
         }
       })
+      return true
     }
     // First qualify statement contexts and gather the owning call statements.
     for (const statement of owner.body) {
@@ -419,13 +424,12 @@ function inspectCallBindings(upstream, request) {
       })
       compiler.walkAST(statement, node => {
         const call = resolveCall(node)
-        if (!call) return
+        if (!call || !qualifyArguments(call, node)) return
         resolvedCalls.set(node, call)
         if (call.receiver) {
           callReceivers.add(call.receiver)
           markIndices(call.receiver)
         }
-        qualifyArguments(call, node)
       })
       compiler.walkAST(statement, node => {
         if (callReceivers.has(node)) return

@@ -136,4 +136,21 @@ function qualifyLibrarySymbols(context, ast, symbolTables) {
   return qualified
 }
 
-module.exports = { prepareLibraries, qualifyLibrarySymbols }
+// Require the entire native inheritance chain to be uniquely identified in
+// the selected archive set. No guessed base or virtual/interface dispatch.
+function qualifiedLibraryLineage(upstream, symbols, ast, symbolTables) {
+  const { fbLineage, functionBlockLookup } = upstream('strucpp/dist/semantic/fb-lineage.js')
+  const lookup = functionBlockLookup(ast, symbolTables)
+  return name => {
+    const chain = fbLineage(name, lookup)
+    if (!chain.length || chain.length > 32 || chain.at(-1).extends) return null
+    if (chain.some(block => {
+      const qualified = symbols.get(upper(block.name))
+      return qualified?.identity.kind !== 'library_fb_instance' ||
+        qualified.symbol.declaration !== block || block.implements?.length
+    })) return null
+    return chain
+  }
+}
+
+module.exports = { prepareLibraries, qualifyLibrarySymbols, qualifiedLibraryLineage }

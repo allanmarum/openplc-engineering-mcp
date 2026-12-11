@@ -654,6 +654,9 @@ def test_native_selected_library_function_and_fb(project: Path, monkeypatch: pyt
               {fileName: 'McpProbeDrive.st', source:
                 'FUNCTION_BLOCK McpProbeDrive\\nVAR_INPUT\\nEnable : BOOL;\\nEND_VAR\\n' +
                 'VAR_OUTPUT\\nRunning : BOOL;\\nEND_VAR\\nRunning := Enable;\\nEND_FUNCTION_BLOCK\\n'},
+              {fileName: 'McpProbeDerived.st', source:
+                'FUNCTION_BLOCK McpProbeDerived EXTENDS McpProbeDrive\\n' +
+                'END_FUNCTION_BLOCK\\n'},
             ], {name: 'mcp-semantic-probe', version: '1.0.0', namespace: 'mcp_probe'});
             process.stdout.write(JSON.stringify(result));
         """],
@@ -696,6 +699,28 @@ def test_native_selected_library_function_and_fb(project: Path, monkeypatch: pyt
     local_fb = find_references(str(project), "main.drive")
     assert [(s["kind"], s["resolution"]) for s in local_fb["references"]] == [("call", "resolved")], local_fb
     assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    # The inherited inputs/outputs must be bound through the pinned
+    # compiler's complete, verified archive lineage.
+    main = project / "pous/programs/main.st"
+    main.write_text(
+        "PROGRAM main\nVAR\n    derived : McpProbeDerived;\n"
+        "    ready : BOOL;\n    runningFlag : BOOL;\nEND_VAR\n"
+        "derived(Enable := ready, Running => runningFlag);\nEND_PROGRAM\n"
+    )
+    inherited = find_references(str(project), "mcp-semantic-probe::McpProbeDerived")
+    assert inherited["target"]["resolution"] == "resolved", inherited
+    assert [(site["kind"], site["resolution"], site["line"], site["column"])
+            for site in inherited["references"]] == [("call", "resolved", 1, 1)], inherited
+    for target, role in (("main.ready", "read"), ("main.runningFlag", "write")):
+        actual = find_references(str(project), target)
+        assert [(site["kind"], site["resolution"]) for site in actual["references"]] == [
+            (role, "resolved"),
+        ], actual
+    deps = get_dependencies(str(project), "main")
+    assert [edge["site"] for edge in deps["dependencies"]
+            if edge["target"].casefold() == "mcp-semantic-probe::mcpprobederived"] == inherited["references"]
+    main.write_bytes(before[main])
 
     # A unique exact version is not sufficient with a second installed
     # version under the same name; neither archive can become binding proof.
