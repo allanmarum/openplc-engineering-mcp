@@ -138,7 +138,33 @@ function inspectCallBindings(upstream, request) {
   }
   const bindings = []
   const typeBindings = []
+  const memberBindings = []
   const limit = 10000
+  // Return a physical owner and actual native declaration identity. These
+  // relationships navigate to an interface/structure member; none grants
+  // permission to replace a declaration, label or expression in source.
+  const memberTarget = (owner, declaration, member) => {
+    const location = locate(owner.sourceSpan)
+    if (!location || locate(declaration.sourceSpan)?.path !== location.path) return null
+    if (owner.kind === 'TypeDeclaration') {
+      const type = typeNames.get(owner.name.toUpperCase())
+      if (!type || type.declaration !== owner || type.path !== location.path ||
+          libraries?.reserved.has(owner.name.toUpperCase()) ||
+          owner.definition.kind !== 'StructDefinition' ||
+          !owner.definition.fields.includes(declaration)) return null
+      return { owner: type.name, member, path: type.path }
+    }
+    const persisted = byPath.get(location.path)
+    if (!persisted || owners.get(location.path) !== owner ||
+        !['function', 'function-block'].includes(persisted.kind) ||
+        libraries?.reserved.has(owner.name.toUpperCase()) ||
+        !owner.varBlocks.some(b => ['VAR_INPUT', 'VAR_OUTPUT', 'VAR_IN_OUT'].includes(b.blockType) &&
+          b.declarations.includes(declaration))) return null
+    const scope = persisted.kind === 'function'
+      ? symbolTables.getFunctionScope(owner.name) : symbolTables.getFBScope(owner.name)
+    if (scope?.lookupLocal(member)?.declaration !== declaration) return null
+    return { owner: persisted.name, member, path: location.path }
+  }
   const persistedLines = new Map(raw.pouFiles.map(p => [p.relativePath, p.content.split('\n')]))
   // Use native lexical scopes and declaration identity, not type-name text
   // alone. Do not infer the binding of inherited members or methods.
@@ -214,6 +240,16 @@ function inspectCallBindings(upstream, request) {
             name.toUpperCase()) return
       }
       bindings.push({ kind, name, location, ...(target ? { target } : {}) })
+    }
+    const addMember = (role, anchor, name, node, target) => {
+      const location = locate(node.sourceSpan)
+      if (!location || location.path !== path || !target) return
+      // Native access steps have no individual field span. Use the root
+      // token; named argument spans start at the actual formal label.
+      const line = persistedLines.get(path)?.[location.line - 1]
+      if (line?.slice(location.column - 1, location.column - 1 + name.length).toUpperCase() !==
+          name.toUpperCase()) return
+      memberBindings.push({ role, anchor, name, location, target })
     }
     // Access roles require AST context or the native formal argument binder.
     // Unqualified calls and reference/pointer formals stay role-incomplete.
@@ -318,6 +354,7 @@ function inspectCallBindings(upstream, request) {
       const params = declaredCallParams(symbol.declaration.varBlocks,
         (decl, direction) => functionParamRequired(direction, decl.initialValue !== undefined))
       return { kind: 'function', name: byPath.get(target.path).name,
+        target: { name: byPath.get(target.path).name, path: target.path },
         params, args: stripEnEno(node.arguments) }
     }
     const qualifyArguments = (call, node) => {
@@ -331,6 +368,21 @@ function inspectCallBindings(upstream, request) {
         const param = call.params[index]
         if (!param || param.declaration.type.isReference ||
             param.declaration.type.referenceKind !== 'none') return
+        // The compiler's bound slot identifies the formal declaration,
+        // not an unrelated same-spelled local or named association.
+        if (['function', 'fb_instance'].includes(call.kind) && call.target?.path) {
+          const formalOwner = owners.get(call.target.path)
+          const member = param.declaration.names.find(n => n.toUpperCase() === param.name)
+          if (formalOwner && member &&
+              (param.direction === 'output' ? arg.isOutput : !arg.isOutput)) {
+            const target = memberTarget(formalOwner, param.declaration, member)
+            const role = { input: 'write', output: 'read', inout: 'inout' }[param.direction]
+            if (role && (arg.name === undefined || arg.name.toUpperCase() === param.name)) {
+              addMember(role, arg.name === undefined ? 'positional_call' : 'named_argument',
+                arg.name ?? call.name, arg.name === undefined ? node : arg, target)
+            }
+          }
+        }
         if (param.direction === 'input') {
           if (!arg.isOutput) markRead(arg.value)
         } else if (simpleAccess(arg.value)) {
@@ -385,11 +437,17 @@ function inspectCallBindings(upstream, request) {
             return
           }
         }
-        if (node.kind === 'VariableExpression' && !bare(node) && aggregateAccess(node) && roles.has(node)) {
+        if (node.kind === 'VariableExpression' && !bare(node) && roles.has(node)) {
+          const aggregate = aggregateAccess(node)
           const symbol = local(node.name)
           const role = roles.get(node)
-          if (symbol && ['local_read', 'local_write', 'local_inout'].includes(role)) {
+          if (aggregate && symbol && ['local_read', 'local_write', 'local_inout'].includes(role)) {
             add(role.replace('local_', 'local_part_'), symbol.name, node)
+            const member = aggregate.member
+            if (member) {
+              addMember(role.replace('local_', ''), 'member_root', symbol.name, node,
+                memberTarget(member.owner, member.declaration, member.member))
+            }
             return
           }
         }
@@ -406,11 +464,13 @@ function inspectCallBindings(upstream, request) {
         const call = resolvedCalls.get(node)
         if (call) add(call.kind, call.name, node, call.target)
       })
-      if (bindings.length > limit) return unsupported('Native reference projection exceeds its result limit')
+      if (bindings.length + memberBindings.length > limit) {
+        return unsupported('Native reference projection exceeds its result limit')
+      }
     }
   }
   return { status: 'analyzed', reason: 'Scoped project calls, datatype and variable references in an error-free ST source set',
-    bindings, typeBindings, librarySymbols: [...librarySymbols.values()].map(item => item.identity) }
+    bindings, typeBindings, memberBindings, librarySymbols: [...librarySymbols.values()].map(item => item.identity) }
 }
 
 // The optional whole-project probe retains the existing native AST search

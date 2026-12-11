@@ -513,6 +513,24 @@ def test_native_formal_parameter_directions(project: Path) -> None:
     assert [(site["kind"], site["resolution"]) for site in output["references"]] == [
         ("write", "resolved"), ("write", "resolved"), ("write", "resolved"),
     ], output
+    # Query the callee's declaration from the caller: positional associations
+    # are anchored on the call token and named ones on the actual formal label.
+    def caller_sites(name: str) -> list[tuple[str, str, int | None, int | None]]:
+        refs = find_references(str(project), name, direction="outgoing", pou_name="main")
+        assert refs["target"]["resolution"] == "resolved", refs
+        return [(site["kind"], site["resolution"], site["line"], site["column"])
+                for site in refs["references"]]
+
+    assert caller_sites("Adjuster.amount") == [("qualified_write", "resolved", 1, 1)]
+    assert caller_sites("Adjuster.position") == [
+        ("qualified_read", "resolved", 1, 15), ("qualified_write", "resolved", 1, 15),
+    ]
+    assert caller_sites("Adjuster.outputValue") == [("qualified_read", "resolved", 1, 38)]
+    assert caller_sites("Increment.value") == [
+        ("qualified_write", "resolved", 2, 16), ("qualified_write", "resolved", 3, 26),
+    ]
+    all_refs = find_references(str(project), "Increment.value")["references"]
+    assert {site["pou_name"] for site in all_refs} == {"Increment", "main"}
     # The formal label is not an actual argument referring to a local.
     main.write_text(main.read_text().replace("delta : INT;", "delta : INT;\n    value : INT;"))
     labels = find_references(str(project), "main.value")
@@ -765,6 +783,14 @@ def test_native_array_fb_instance_and_aggregate_access(project: Path) -> None:
     assert sites("main.runFlag") == [("write", "resolved", 1, 41)]
     assert sites("main.samples") == [("write", "resolved", 2, 1), ("read", "resolved", 3, 10)]
     assert sites("main.sample") == [("write", "resolved", 4, 1), ("read", "resolved", 5, 10)]
+    assert sites("SampleData.reading") == [
+        ("qualified_write", "resolved", 2, 1), ("qualified_read", "resolved", 3, 10),
+        ("qualified_write", "resolved", 4, 1), ("qualified_read", "resolved", 5, 10),
+    ]
+    typed = find_references(str(project), "sampledata.READING", symbol_kind="data_type_member")
+    assert typed["target"]["name"] == "SampleData.reading"
+    assert typed["target"]["resolution"] == "resolved"
+    assert all(any("access-path root" in note for note in site["notes"]) for site in typed["references"])
     calls = find_references(str(project), "DriveBlock")["references"]
     deps = get_dependencies(str(project), "main")
     assert [edge["site"] for edge in deps["dependencies"]
@@ -774,3 +800,35 @@ def test_native_array_fb_instance_and_aggregate_access(project: Path) -> None:
     main.write_text(main.read_text().replace("drives[idx]", "drives[2]"))
     assert not any(s["resolution"] == "resolved" and s["kind"] == "call"
                    for s in find_references(str(project), "DriveBlock")["references"])
+
+
+
+def test_native_fb_member_identity_is_not_the_root_identity(project: Path) -> None:
+    blocks = project / "pous/function-blocks"
+    blocks.mkdir()
+    (blocks / "DriveBlock.st").write_text(
+        "FUNCTION_BLOCK DriveBlock\nVAR_INPUT\n    Enable : BOOL;\nEND_VAR\n"
+        "VAR_OUTPUT\n    Running : BOOL;\nEND_VAR\n"
+        "Running := Enable;\nEND_FUNCTION_BLOCK\n"
+    )
+    main = project / "pous/programs/main.st"
+    main.write_text(
+        "PROGRAM main\nVAR\n    drive : DriveBlock;\n    ready : BOOL;\n"
+        "    runFlag : BOOL;\n    Enable : BOOL;\nEND_VAR\n"
+        "drive.Enable := ready;\nrunFlag := drive.Running;\n"
+        "Enable := FALSE;\nEND_PROGRAM\n"
+    )
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    for name, kind, line, column in (
+        ("DriveBlock.Enable", "qualified_write", 1, 1),
+        ("DriveBlock.Running", "qualified_read", 2, 12),
+    ):
+        result = find_references(str(project), name, direction="outgoing", pou_name="main")
+        assert result["target"]["resolution"] == "resolved", result
+        assert [(site["kind"], site["resolution"], site["line"], site["column"])
+                for site in result["references"]] == [(kind, "resolved", line, column)], result
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+    main.write_text(main.read_text().replace("drive.Enable", "drive.Unknown"))
+    incomplete = find_references(str(project), "DriveBlock.Enable", direction="outgoing", pou_name="main")
+    assert incomplete["completeness"] == "partial"
+    assert not any(site["resolution"] == "resolved" for site in incomplete["references"])

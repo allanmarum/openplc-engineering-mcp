@@ -105,6 +105,8 @@ class SymbolIndex:
     pous: set[str] = field(default_factory=set)
     function_blocks: set[str] = field(default_factory=set)
     data_types: set[str] = field(default_factory=set)
+    structure_members: dict[str, list[str]] = field(default_factory=dict)
+    duplicate_data_types: set[str] = field(default_factory=set)
     resource_globals: set[str] = field(default_factory=set)
     gvl_names: set[str] = field(default_factory=set)
     gvl_members: dict[str, str] = field(default_factory=dict)
@@ -121,8 +123,17 @@ def _build_symbol_index(project_path: str, project: dict[str, Any]) -> SymbolInd
         index.pous.add(pou["name"])
         if pou["type"] == "function-block":
             index.function_blocks.add(pou["name"])
+    seen_types: set[str] = set()
     for item in list_datatypes(project_path):
-        index.data_types.add(item["name"])
+        name = item["name"]
+        if name.casefold() in seen_types:
+            index.duplicate_data_types.add(name.casefold())
+        seen_types.add(name.casefold())
+        index.data_types.add(name)
+        if item["kind"] == "structure":
+            for member in item["fields"]:
+                qualified = f'{name}.{member["name"]}'
+                index.structure_members.setdefault(qualified.casefold(), []).append(qualified)
     for item in list_global_variables(project_path):
         index.resource_globals.add(item["name"])
     catalog = builtin_catalog()
@@ -787,6 +798,43 @@ def _native_library_sites(
     ]
 
 
+def _native_member_sites(
+    evidence: NativeCallEvidence, pou: PouInfo, content: str, target: str,
+    target_kind: str, target_path: str | None,
+) -> list[ReferenceSite]:
+    if evidence.snapshot is None or evidence.snapshot.files.get(pou["path"]) != content.encode("utf-8"):
+        return []
+    sites: list[ReferenceSite] = []
+    for binding in evidence.members:
+        if (
+            binding.path != pou["path"] or binding.target_kind != target_kind
+            or not _casefold_equal(binding.target, target)
+            or (target_path is not None and binding.target_path != target_path)
+        ):
+            continue
+        roles: list[ReferenceKind] = (
+            ["qualified_read", "qualified_write"] if binding.role == "inout"
+            else ["qualified_read"] if binding.role == "read" else ["qualified_write"]
+        )
+        anchor = {
+            "named_argument": "Coordinates identify the named formal label.",
+            "positional_call": "Coordinates identify the callee/instance token for the positional association.",
+            "member_root": "Coordinates identify the owning access-path root, not an individual member token.",
+        }[binding.anchor]
+        notes = [f'Confirmed: native declaration identity "{binding.target}".', anchor]
+        if binding.anchor != "member_root":
+            notes.append("Formal direction describes potential argument transfer, not runtime execution.")
+        if binding.role == "inout":
+            notes.append("Native VAR_IN_OUT association permits both reading and writing.")
+        for role in roles:
+            sites.append({
+                "pou_name": pou["name"], "pou_language": pou["language"], "kind": role,
+                "line": binding.line, "column": binding.column, "node_id": None, "rung_id": None,
+                "scope": "body", "resolution": "resolved", "notes": notes,
+            })
+    return sites
+
+
 def _native_global_sites(
     evidence: NativeCallEvidence, pou: PouInfo, content: str, target: str, index: SymbolIndex
 ) -> list[ReferenceSite]:
@@ -977,7 +1025,29 @@ def find_references(
         _local_target(project_path, target_case, limitations)
         if symbol_kind in (None, "local_variable") else None
     )
-    if local_target is not None:
+    structure_matches = (
+        index.structure_members.get(target_case.casefold(), [])
+        if symbol_kind in (None, "data_type_member") else []
+    )
+    structure_query = bool(structure_matches)
+    if structure_matches:
+        if symbol_kind is None and (candidates or local_target is not None):
+            candidates = sorted({
+                *candidates, "data_type_member", *(["local_variable"] if local_target is not None else []),
+            })
+            target_resolution = "ambiguous"
+            local_target = None
+            limitations.append("Structure member and another project symbol share this identity; specify symbol_kind.")
+        else:
+            local_target = None
+            candidates = ["data_type_member"]
+            target_canonical = structure_matches[0]
+            target_resolution = (
+                "resolved" if len(structure_matches) == 1
+                and target_canonical.split(".")[0].casefold() not in index.duplicate_data_types
+                else "ambiguous"
+            )
+    elif local_target is not None:
         owner, variable_name, local_resolution = local_target
         if symbol_kind is None and candidates:
             candidates = sorted({*candidates, "local_variable"})
@@ -1013,7 +1083,29 @@ def find_references(
     for pou in pous:
         if not should_scan(pou):
             continue
-        if local_target is not None and pou["path"] != local_target[0]["path"]:
+        # Cross-POU formal and member sites are native-only. Never scan an
+        # unrelated POU's same-spelled variables as references to this identity.
+        member_only = structure_query or (
+            local_target is not None and pou["path"] != local_target[0]["path"]
+        )
+        if member_only:
+            member_kind = "data_type_member" if structure_query else "local_variable"
+            target_path = local_target[0]["path"] if local_target is not None else None
+            if target_resolution != "resolved" or not any(
+                item.path == pou["path"] and item.target_kind == member_kind
+                and _casefold_equal(item.target, target_canonical)
+                and (target_path is None or item.target_path == target_path)
+                for item in call_evidence.members
+            ):
+                continue
+            try:
+                content = read_pou(project_path, pou["name"])["content"]
+            except ToolError as exc:
+                skipped.append(f"{pou['name']}: {exc}")
+                continue
+            references.extend(_native_member_sites(
+                call_evidence, pou, content, target_canonical, member_kind, target_path,
+            ))
             continue
         try:
             content_pou = read_pou(project_path, pou["name"])
@@ -1043,6 +1135,10 @@ def find_references(
             if len(library_targets) == 1 else []
         )
         references.extend(library_sites)
+        if local_target is not None and target_resolution == "resolved":
+            references.extend(_native_member_sites(
+                call_evidence, pou, content, target_canonical, "local_variable", local_target[0]["path"],
+            ))
         native_positions = {
             (site["line"], site["column"]) for site in instance_sites + global_sites + library_sites
         }

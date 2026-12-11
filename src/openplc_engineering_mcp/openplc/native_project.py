@@ -306,6 +306,20 @@ class NativeLibraryCallable:
 
 
 @dataclass(frozen=True)
+class NativeMemberSite:
+    """Navigation to a verified project formal or terminal member declaration."""
+
+    path: str
+    line: int
+    column: int
+    target: str
+    target_path: str
+    target_kind: Literal["local_variable", "data_type_member"]
+    role: Literal["read", "write", "inout"]
+    anchor: Literal["named_argument", "positional_call", "member_root"]
+
+
+@dataclass(frozen=True)
 class NativeCallEvidence:
     """Qualified ST calls and scoped variables tied to one immutable snapshot."""
 
@@ -316,6 +330,7 @@ class NativeCallEvidence:
     types: tuple[NativeTypeDependency, ...] = ()
     libraries: tuple[NativeLibraryCallable, ...] = ()
     pool: LibraryPool | None = None
+    members: tuple[NativeMemberSite, ...] = ()
 
     def verify_current(self) -> None:
         if self.snapshot is not None:
@@ -405,8 +420,11 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
         library_symbols = result.get("librarySymbols", [])
         if not isinstance(library_symbols, list) or len(library_symbols) > 10000:
             raise ToolError("Invalid native library callable projection")
+        member_bindings = result.get("memberBindings", [])
+        if not isinstance(member_bindings, list) or len(result["bindings"]) + len(member_bindings) > 10000:
+            raise ToolError("Invalid native member binding projection")
         if result["status"] != "analyzed":
-            if result["bindings"] or type_bindings or library_symbols:
+            if result["bindings"] or type_bindings or library_symbols or member_bindings:
                 raise ToolError("Incomplete native analysis returned call bindings")
             return NativeCallEvidence(None, frozenset(), result["status"] + ": " + result["reason"])
         allowed = {
@@ -522,10 +540,59 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
             ):
                 raise ToolError("Invalid native datatype target identity")
             types.add(NativeTypeDependency(binding["path"], target["name"], target["path"]))
+        members: set[NativeMemberSite] = set()
+        for binding in member_bindings:
+            if not isinstance(binding, dict) or not isinstance(binding.get("name"), str):
+                raise ToolError("Invalid native member binding")
+            name = binding["name"]
+            location, target = binding.get("location"), binding.get("target")
+            if (
+                not name.isidentifier() or not isinstance(location, dict)
+                or not isinstance(location.get("path"), str)
+                or type(location.get("line")) is not int or type(location.get("column")) is not int
+                or not isinstance(target, dict) or not all(
+                    isinstance(target.get(key), str) for key in ("owner", "member", "path")
+                )
+            ):
+                raise ToolError("Invalid native member reference identity")
+            owner, member, target_path = target["owner"], target["member"], Path(target["path"])
+            anchor, role = binding.get("anchor"), binding.get("role")
+            if (
+                not owner.isidentifier() or not member.isidentifier() or target_path.stem != owner
+                or target["path"] not in snapshot.files
+                or role not in ("read", "write", "inout")
+                or anchor not in ("named_argument", "positional_call", "member_root")
+                or (anchor == "named_argument" and name.casefold() != member.casefold())
+            ):
+                raise ToolError("Invalid native member target identity")
+            target_kind: Literal["local_variable", "data_type_member"]
+            if (len(target_path.parts) >= 3 and target_path.parts[0] == "pous"
+                    and target_path.parts[1] in ("functions", "function-blocks")
+                    and target_path.suffix.lower() == ".st"):
+                target_kind = "local_variable"
+                if anchor == "member_root" and target_path.parts[1] != "function-blocks":
+                    raise ToolError("Invalid native FB member target")
+            elif (len(target_path.parts) >= 2 and target_path.parts[0] == "datatypes"
+                    and target_path.suffix.lower() == ".dt" and anchor == "member_root"):
+                target_kind = "data_type_member"
+            else:
+                raise ToolError("Invalid native member declaration path")
+            path = location["path"]
+            if path not in coordinates:
+                coordinates[path] = _body_coordinates(snapshot, path)
+            position = _body_call_position(
+                coordinates[path], path, location["line"], location["column"], name,
+            )
+            members.add(NativeMemberSite(
+                path, position[1], position[2], f"{owner}.{member}", target["path"], target_kind,
+                cast(Literal["read", "write", "inout"], role),
+                cast(Literal["named_argument", "positional_call", "member_root"], anchor),
+            ))
         return NativeCallEvidence(
             snapshot, frozenset(sites), "analyzed: " + result["reason"], ordered,
             tuple(sorted(types, key=lambda x: (x.path, x.target.casefold(), x.target_path))),
             tuple(sorted(library_index.values(), key=lambda x: x.qualified_name.casefold())), pool,
+            tuple(sorted(members, key=lambda x: (x.path, x.line, x.column, x.target, x.role, x.anchor))),
         )
     except (ToolError, UnicodeError, OSError):
         return NativeCallEvidence(

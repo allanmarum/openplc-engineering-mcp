@@ -16,17 +16,20 @@ function createAccessResolver(upstream, ast, typeNames, projectBlock, local, res
     if (reserved.has(name.toUpperCase())) return undefined
     return typeNames.get(name.toUpperCase())?.declaration
   }
+  const fieldIdentity = (name, field) => {
+    const type = projectType(name)
+    const block = !type && projectBlock(name)
+    if (type?.definition.kind !== 'StructDefinition' && !block) return undefined
+    const declaration = resolveFieldDeclaration(name, field, ast)
+    if (!declaration || !plain(declaration.type)) return undefined
+    if (block && !block.varBlocks.some(b => ['VAR_INPUT', 'VAR_OUTPUT', 'VAR_IN_OUT'].includes(b.blockType) &&
+        b.declarations.includes(declaration))) return undefined
+    const member = declaration.names.find(n => n.toUpperCase() === field.toUpperCase())
+    if (!member) return undefined
+    return { owner: type || block, declaration, member }
+  }
   const lookup = {
-    field: (name, field) => {
-      const type = projectType(name)
-      const block = !type && projectBlock(name)
-      if (type?.definition.kind !== 'StructDefinition' && !block) return undefined
-      const decl = resolveFieldDeclaration(name, field, ast)
-      if (!decl || !plain(decl.type)) return undefined
-      if (block && !block.varBlocks.some(b => ['VAR_INPUT', 'VAR_OUTPUT', 'VAR_IN_OUT'].includes(b.blockType) &&
-          b.declarations.includes(decl))) return undefined
-      return decl
-    },
+    field: (name, field) => fieldIdentity(name, field)?.declaration,
     arrayElement: name => {
       const type = projectType(name)
       if (type?.definition.kind !== 'ArrayDefinition' || !plain(type.definition.elementType)) return undefined
@@ -54,7 +57,11 @@ function createAccessResolver(upstream, ast, typeNames, projectBlock, local, res
     if (!steps.length || steps.length > 16) return null
     let current = symbol.declaration.type
     const indices = []
+    let member
     for (const step of steps) {
+      // Only a terminal field names the accessed member itself; an
+      // intermediate member is a traversal, not a whole-member write.
+      member = undefined
       if (step.kind === 'subscript') {
         if (!current.arrayDimensions && projectType(current.name)?.definition.kind !== 'ArrayDefinition') return null
         const shape = resolveArrayShape(current, ast)
@@ -70,11 +77,14 @@ function createAccessResolver(upstream, ast, typeNames, projectBlock, local, res
           } else if (!indexType(index)) return null
           indices.push(index)
         }
-      } else if (step.kind !== 'field') return null
+      } else if (step.kind === 'field') {
+        member = fieldIdentity(current.name, step.name)
+        if (!member) return null
+      } else return null
       current = resolveAccessType(current, { ...node, accessChain: [step] }, lookup)
       if (!plain(current)) return null
     }
-    return { type: current, indices, steps }
+    return { type: current, indices, steps, member }
   }
   return { resolve, indexType }
 }
