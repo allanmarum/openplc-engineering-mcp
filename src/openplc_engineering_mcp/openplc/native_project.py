@@ -329,6 +329,7 @@ class NativeGraphSite:
     node_id: str
     rung_id: str
     role: Literal["read", "write"]
+    is_global: bool = False
 
 
 @dataclass(frozen=True)
@@ -339,6 +340,7 @@ class NativeGraphPin:
     actual: str | None
     proof: str
     result: bool
+    actual_global: bool = False
 
 
 @dataclass(frozen=True)
@@ -694,6 +696,40 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
         def same_name(left: Any, right: Any) -> bool:
             return isinstance(left, str) and isinstance(right, str) and left.casefold() == right.casefold()
 
+        def verify_global(name: str, cached: dict[str, Any], write: bool) -> None:
+            """Independently match projected graph globals to the captured metadata."""
+            parts = name.split(".")
+            if len(parts) not in (1, 2) or not all(part.isidentifier() for part in parts):
+                raise ToolError("Invalid native graph global identity")
+            data = document.get("data", {})
+            qualifier = ""
+            if len(parts) == 1:
+                variables = data.get("configuration", {}).get("resource", {}).get("globalVariables", [])
+            else:
+                lists = [
+                    entry for entry in data.get("globalVariableLists", [])
+                    if same_name(entry["name"].strip(), parts[0])
+                ]
+                if len(lists) != 1:
+                    raise ToolError("Ambiguous native graph GVL identity")
+                variables = lists[0].get("variables", [])
+                qualifier = lists[0].get("qualifier") or ""
+            matches = [v for v in variables if same_name(v["name"].strip(), parts[-1])]
+            if len(matches) != 1:
+                raise ToolError("Native graph global is absent or ambiguous in persisted metadata")
+            variable = matches[0]
+            declared_type, cached_type = variable["type"], cached.get("type", {})
+            if (
+                declared_type.get("definition") != "base-type" or cached_type.get("definition") != "base-type"
+                or not same_name(declared_type["value"].strip(), cached_type.get("value"))
+                or (write and (
+                    (variable.get("flag") or "").casefold() == "constant"
+                    or qualifier.casefold() == "constant"
+                    or (variable.get("location") or "").upper().startswith("%I")
+                ))
+            ):
+                raise ToolError("Native graph global type or write role differs from stored metadata")
+
         for binding in graph_bindings:
             if not isinstance(binding, dict) or not all(
                 isinstance(binding.get(key), str) and binding[key]
@@ -702,7 +738,9 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                 raise ToolError("Invalid native graph reference identity")
             path = binding["path"]
             role, name = binding["role"], binding["name"]
-            if role not in ("read", "write") or not name.isidentifier():
+            is_global = binding.get("global", False)
+            if (role not in ("read", "write") or type(is_global) is not bool
+                    or (not is_global and not name.isidentifier())):
                 raise ToolError("Invalid native graph reference role")
             node = graph_node(path, binding["rungId"], binding["nodeId"])
             if node.get("type") not in (
@@ -712,8 +750,10 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
             variable = node.get("data", {}).get("variable", {})
             if not same_name(variable.get("name"), name):
                 raise ToolError("Native graph variable differs from persisted node")
+            if is_global:
+                verify_global(name, variable, role == "write")
             graph_sites.add(NativeGraphSite(
-                path, name, binding["nodeId"], binding["rungId"], cast(Literal["read", "write"], role),
+                path, name, binding["nodeId"], binding["rungId"], cast(Literal["read", "write"], role), is_global,
             ))
 
         block_sites: list[NativeGraphBlock] = []
@@ -783,12 +823,16 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                     pin["name"], pin.get("direction"), pin.get("anchor"), pin.get("actual"),
                 )
                 result_pin = pin.get("result")
+                actual_global = pin.get("global", False)
                 if (
                     not name.isidentifier() or direction not in ("input", "output")
                     or anchor not in ("connected", "wired", "rail") or type(result_pin) is not bool
                     or (result_pin and (kind != "function" or name.upper() != "OUT" or direction != "output"))
-                    or (anchor == "rail" and actual is not None)
-                    or (anchor != "rail" and (not isinstance(actual, str) or not actual.isidentifier()))
+                    or type(actual_global) is not bool
+                    or (anchor == "rail" and (actual is not None or actual_global))
+                    or (anchor != "rail" and (
+                        not isinstance(actual, str) or (not actual_global and not actual.isidentifier())
+                    ))
                 ):
                     raise ToolError("Invalid native graph pin identity")
                 matching_pins = [
@@ -808,6 +852,8 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                     if (conn.get("handleId") != handle or conn.get("type") != direction
                             or not same_name(conn.get("variable", {}).get("name"), actual)):
                         raise ToolError("Native connected variable differs from persisted pin")
+                    if actual_global:
+                        verify_global(actual, conn["variable"], direction == "output")
                     proof = str(connection_index)
                 else:
                     proof = pin.get("edgeId")
@@ -834,9 +880,11 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                         or not same_name(peer.get("data", {}).get("variable", {}).get("name"), actual)
                     ):
                         raise ToolError("Native graph wire differs from persisted variable endpoint")
+                    if actual_global:
+                        verify_global(actual, peer["data"]["variable"], direction == "output")
                 verified_pins.add(NativeGraphPin(
                     name, cast(Literal["input", "output"], direction),
-                    cast(Literal["connected", "wired", "rail"], anchor), actual, proof, result_pin,
+                    cast(Literal["connected", "wired", "rail"], anchor), actual, proof, result_pin, actual_global,
                 ))
             block_sites.append(NativeGraphBlock(
                 path, node_id, rung_id, target,
@@ -849,7 +897,7 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
             tuple(sorted(types, key=lambda x: (x.path, x.target.casefold(), x.target_path))),
             tuple(sorted(library_index.values(), key=lambda x: x.qualified_name.casefold())), pool,
             tuple(sorted(members, key=lambda x: (x.path, x.line, x.column, x.target, x.role, x.anchor))),
-            tuple(sorted(graph_sites, key=lambda x: (x.path, x.rung_id, x.node_id, x.name, x.role))),
+            tuple(sorted(graph_sites, key=lambda x: (x.path, x.rung_id, x.node_id, x.name, x.role, x.is_global))),
             tuple(sorted(block_sites, key=lambda x: (x.path, x.rung_id, x.node_id))),
         )
     except (ToolError, UnicodeError, OSError, ValueError, KeyError, TypeError, AttributeError):

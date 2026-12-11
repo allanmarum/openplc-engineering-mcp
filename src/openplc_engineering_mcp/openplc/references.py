@@ -854,13 +854,31 @@ def _native_graph_sites(
             sites.append(site)
 
     local = kind == "local_variable" and target_path == pou["path"]
+    global_target = (
+        kind == "global_variable"
+        and _resolve_target(index, target, None)[0] == "resolved"
+        and _candidates_for(index, target) == ["global_variable"]
+    )
     local_name = target.rsplit(".", 1)[-1]
-    if local:
+
+    def access_role(write: bool) -> ReferenceKind:
+        if global_target and "." in target:
+            return "qualified_write" if write else "qualified_read"
+        return "write" if write else "read"
+
+    if local or global_target:
         for binding in evidence.graph:
-            if binding.path == pou["path"] and _casefold_equal(binding.name, local_name):
-                add(binding.node_id, binding.rung_id, binding.role, [
-                    "Confirmed: native scoped declaration and Editor variable reference.",
-                    "Graph node denotes potential access, not runtime execution.",
+            if binding.path != pou["path"]:
+                continue
+            if (local and not binding.is_global and _casefold_equal(binding.name, local_name)) or (
+                global_target and binding.is_global and _casefold_equal(binding.name, target)
+            ):
+                notes = (
+                    "Confirmed: native VAR_EXTERNAL binding to a unique configuration global or GVL member."
+                    if global_target else "Confirmed: native scoped declaration and Editor variable reference."
+                )
+                add(binding.node_id, binding.rung_id, access_role(binding.role == "write"), [
+                    notes, "Graph node denotes potential access, not runtime execution.",
                 ])
     for block in evidence.graph_blocks:
         if block.path != pou["path"]:
@@ -879,11 +897,15 @@ def _native_graph_sites(
             ])
         for pin in block.pins:
             association = f'Native {pin.anchor} association for "{block.target}.{pin.name}".'
-            if (local and pin.anchor == "connected" and pin.actual is not None
-                    and _casefold_equal(pin.actual, local_name)):
-                add(block.node_id, block.rung_id, "read" if pin.direction == "input" else "write", [
-                    "Confirmed: native scoped connected-variable identity.", association,
-                ])
+            if pin.anchor == "connected" and pin.actual is not None and (
+                (local and not pin.actual_global and _casefold_equal(pin.actual, local_name))
+                or (global_target and pin.actual_global and _casefold_equal(pin.actual, target))
+            ):
+                notes = (
+                    "Confirmed: native VAR_EXTERNAL binding at a connected graphical pin."
+                    if global_target else "Confirmed: native scoped connected-variable identity."
+                )
+                add(block.node_id, block.rung_id, access_role(pin.direction == "output"), [notes, association])
             if (
                 kind == "local_variable" and block.target_kind == "pou" and not pin.result
                 and target_path == block.target_path
@@ -1252,7 +1274,10 @@ def find_references(
                 )
                 if target_resolution == "resolved" else []
             )
-            positions = {(site["rung_id"], site["node_id"], site["kind"]) for site in qualified_graph}
+            positions = {
+                (site["rung_id"], site["node_id"], site["kind"].removeprefix("qualified_"))
+                for site in qualified_graph
+            }
             references.extend(qualified_graph)
             for site in graph_sites:
                 if local_target is not None:
@@ -1261,7 +1286,7 @@ def find_references(
                     if target_resolution == "ambiguous":
                         site["resolution"] = "ambiguous"
                     _qualify_body_site(site, pou["path"], content, target_canonical, index, call_evidence)
-                if (site["rung_id"], site["node_id"], site["kind"]) not in positions:
+                if (site["rung_id"], site["node_id"], site["kind"].removeprefix("qualified_")) not in positions:
                     references.append(site)
             continue
 
@@ -1476,15 +1501,19 @@ def _dependency_edges_for_names(
                 graph_kind = "library_function_block"
             else:
                 continue
-            if graph_kind not in ("pou", "builtin_function_block", "library_function_block"):
+            if graph_kind not in ("pou", "builtin_function_block", "library_function_block", "global_variable"):
                 continue
             native_graph = _native_graph_sites(call_evidence, source, content, name, graph_kind, index)
-            graph_positions = {(site["rung_id"], site["node_id"], site["kind"]) for site in native_graph}
+            graph_positions = {
+                (site["rung_id"], site["node_id"], site["kind"].removeprefix("qualified_"))
+                for site in native_graph
+            }
             edges = [
                 edge for edge in edges
                 if not (
                     _casefold_equal(edge["target"], name)
-                    and (edge["site"]["rung_id"], edge["site"]["node_id"], edge["kind"]) in graph_positions
+                    and (edge["site"]["rung_id"], edge["site"]["node_id"],
+                         edge["kind"].removeprefix("qualified_")) in graph_positions
                 )
             ]
             edges.extend({"source": source["name"], "target": name, "kind": site["kind"], "site": site}
