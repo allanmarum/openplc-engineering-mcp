@@ -706,6 +706,32 @@ def test_native_selected_library_function_and_fb(project: Path, monkeypatch: pyt
     assert [(s["kind"], s["resolution"]) for s in local_fb["references"]] == [("call", "resolved")], local_fb
     assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
 
+    # The selected archive's concrete FB identity also qualifies native
+    # FBD calls. Generate the placed block with the pinned Editor builder.
+    probe = Path(__file__).with_name("native_graph_binding_probe.cjs")
+    graph = subprocess.run(
+        [node, str(probe), str(root), "fbd", "function-block", "McpProbeDrive"],
+        cwd=root, env=native_bridge._environment(), capture_output=True,
+        encoding="utf-8", timeout=30, check=True,
+    )
+    graph_path = project / "pous/programs/GraphCaller.fbd"
+    graph_path.write_text(graph.stdout)
+    graph_refs = find_references(
+        str(project), "mcp-semantic-probe::McpProbeDrive",
+        direction="outgoing", pou_name="GraphCaller",
+    )
+    assert [(s["kind"], s["resolution"], s["node_id"]) for s in graph_refs["references"]] == [
+        ("call", "resolved", "block"),
+    ], graph_refs
+    graph_instance = find_references(str(project), "GraphCaller.blockUnit")
+    assert [(s["kind"], s["resolution"], s["node_id"]) for s in graph_instance["references"]] == [
+        ("instantiate", "resolved", "block"),
+    ], graph_instance
+    graph_deps = get_dependencies(str(project), "GraphCaller")
+    assert [edge["site"] for edge in graph_deps["dependencies"]
+            if edge["target"] == "mcp-semantic-probe::McpProbeDrive"] == graph_refs["references"]
+    graph_path.unlink()
+
     # The inherited inputs/outputs must be bound through the pinned
     # compiler's complete, verified archive lineage.
     main = project / "pous/programs/main.st"

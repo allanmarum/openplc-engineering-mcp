@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 from copy import deepcopy
 from pathlib import Path
 
@@ -11,9 +12,10 @@ import pytest
 from conftest import copy_native_library
 from mcp.server.mcpserver.exceptions import ToolError
 
+from openplc_engineering_mcp.openplc import native_bridge
 from openplc_engineering_mcp.openplc.compiler import compile_project
 from openplc_engineering_mcp.openplc.lifecycle import create_project
-from openplc_engineering_mcp.openplc.pou_lifecycle import create_pou
+from openplc_engineering_mcp.openplc.pou_lifecycle import create_pou, delete_pou, rename_pou
 from openplc_engineering_mcp.openplc.pou_source import split_source
 from openplc_engineering_mcp.openplc.pous import read_pou, update_pou
 from openplc_engineering_mcp.openplc.references import find_references, get_dependencies
@@ -225,6 +227,15 @@ def test_native_graph_block_and_formal_pin_navigation(project: Path, language: s
                 and e["target"] == "TimerProbe" and e["kind"] == "call"] == calls
     assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
 
+    # Navigation must not turn a graphical call site into an editable
+    # rename span or permit deletion of a referenced project declaration.
+    revision = read_pou(str(project), "TimerProbe")["content_hash"]
+    with pytest.raises(ToolError, match="graphical references"):
+        rename_pou(str(project), "TimerProbe", "NewTimerProbe", revision, True)
+    with pytest.raises(ToolError, match="graphical references"):
+        delete_pou(str(project), "TimerProbe", revision)
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
     # A stale association cannot qualify its formal, even if the remaining
     # block signature and scoped instance are still valid.
     if language == "ld":
@@ -242,3 +253,35 @@ def test_native_graph_block_and_formal_pin_navigation(project: Path, language: s
     publish_body()
     assert not any(s["resolution"] == "resolved" for s in refs("TimerProbe"))
     assert not any(s["resolution"] == "resolved" for s in refs("Demo.timer"))
+
+
+
+@pytest.mark.parametrize("language", ["ld", "fbd"])
+def test_native_project_function_graph_and_synthetic_return(project: Path, language: str) -> None:
+    functions = project / "pous/functions"
+    functions.mkdir()
+    (functions / "EchoProbe.st").write_text(
+        "FUNCTION EchoProbe : BOOL\nVAR_INPUT\n    flagIn : BOOL;\nEND_VAR\n"
+        "EchoProbe := flagIn;\nEND_FUNCTION\n"
+    )
+    root, node = native_bridge._configuration()
+    probe = Path(__file__).with_name("native_graph_binding_probe.cjs")
+    generated = subprocess.run(
+        [node, str(probe), str(root), language, "function", "EchoProbe"],
+        cwd=root, env=native_bridge._environment(), capture_output=True,
+        encoding="utf-8", timeout=30, check=True,
+    )
+    (project / f"pous/programs/GraphCaller.{language}").write_text(generated.stdout)
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    calls = find_references(str(project), "EchoProbe", direction="outgoing", pou_name="GraphCaller")
+    assert [(s["kind"], s["resolution"], s["scope"]) for s in calls["references"]] == [
+        ("call", "resolved", "graph"),
+    ], calls
+    formals = find_references(str(project), "EchoProbe.flagIn", direction="outgoing", pou_name="GraphCaller")
+    assert [(s["kind"], s["resolution"], s["node_id"]) for s in formals["references"]] == [
+        ("qualified_write", "resolved", calls["references"][0]["node_id"]),
+    ], formals
+    missing = find_references(str(project), "EchoProbe.OUT", direction="outgoing", pou_name="GraphCaller")
+    assert missing["target"]["resolution"] != "resolved"
+    assert not any(s["resolution"] == "resolved" for s in missing["references"])
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
