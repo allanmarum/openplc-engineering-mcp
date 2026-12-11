@@ -270,7 +270,8 @@ def inspect_native_project(
 ScopedKind = Literal[
     "fb_instance", "local_read", "local_write", "local_inout", "local_reference",
     "local_part_read", "local_part_write", "local_part_inout",
-    "global_read", "global_write", "global_inout", "library_function", "library_fb_instance", "library_method",
+    "global_read", "global_write", "global_inout",
+    "library_function", "library_fb_instance", "library_method",
 ]
 
 

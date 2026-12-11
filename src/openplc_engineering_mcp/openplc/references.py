@@ -1415,7 +1415,8 @@ def _dependency_edges_for_names(
 
     library_targets = {
         binding.target for binding in _native_scoped_sites(call_evidence, source["path"], content)
-        if binding.kind in ("library_function", "library_fb_instance", "library_method") and binding.target is not None
+        if binding.kind in ("library_function", "library_fb_instance", "library_method")
+        and binding.target is not None
         and binding.target.casefold() in requested
     }
     for target in sorted(library_targets, key=str.casefold):

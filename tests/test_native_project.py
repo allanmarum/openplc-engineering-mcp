@@ -653,10 +653,16 @@ def test_native_selected_library_function_and_fb(project: Path, monkeypatch: pyt
                 'McpProbeAdd := value + 1;\\nEND_FUNCTION\\n'},
               {fileName: 'McpProbeDrive.st', source:
                 'FUNCTION_BLOCK McpProbeDrive\\nVAR_INPUT\\nEnable : BOOL;\\nEND_VAR\\n' +
-                'VAR_OUTPUT\\nRunning : BOOL;\\nEND_VAR\\nRunning := Enable;\\nEND_FUNCTION_BLOCK\\n'},
+                'VAR_OUTPUT\\nRunning : BOOL;\\nEND_VAR\\n' +
+                'METHOD ReadBase : INT\\nVAR_INPUT increment : INT; END_VAR\\n' +
+                'ReadBase := increment; END_METHOD\\n' +
+                'METHOD ReadValue : INT\\nVAR_INPUT increment : INT; END_VAR\\n' +
+                'ReadValue := increment; END_METHOD\\n' +
+                'Running := Enable;\\nEND_FUNCTION_BLOCK\\n'},
               {fileName: 'McpProbeDerived.st', source:
                 'FUNCTION_BLOCK McpProbeDerived EXTENDS McpProbeDrive\\n' +
-                'END_FUNCTION_BLOCK\\n'},
+                'METHOD OVERRIDE ReadValue : INT\\nVAR_INPUT increment : INT; END_VAR\\n' +
+                'ReadValue := increment + 1; END_METHOD\\nEND_FUNCTION_BLOCK\\n'},
             ], {name: 'mcp-semantic-probe', version: '1.0.0', namespace: 'mcp_probe'});
             process.stdout.write(JSON.stringify(result));
         """],
@@ -720,6 +726,38 @@ def test_native_selected_library_function_and_fb(project: Path, monkeypatch: pyt
     deps = get_dependencies(str(project), "main")
     assert [edge["site"] for edge in deps["dependencies"]
             if edge["target"].casefold() == "mcp-semantic-probe::mcpprobederived"] == inherited["references"]
+    main.write_text(
+        "PROGRAM main\nVAR\n    derived : McpProbeDerived;\n    delta : INT;\n"
+        "    resultValue : INT;\n    units : ARRAY[0..1] OF McpProbeDerived;\nEND_VAR\n"
+        "resultValue := derived.ReadBase(delta);\n"
+        "resultValue := derived.ReadValue(increment := delta);\n"
+        "resultValue := units[0].ReadBase(delta);\nEND_PROGRAM\n"
+    )
+    before_oop = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    for name, expected in (
+        ("McpProbeDrive.ReadBase", [(1, 16), (3, 16)]),
+        ("McpProbeDerived.ReadValue", [(2, 16)]),
+        ("McpProbeDrive.ReadValue", []),
+    ):
+        qualified = f"mcp-semantic-probe::{name}"
+        refs = find_references(str(project), qualified, symbol_kind="library_method")
+        assert refs["target"]["resolution"] == "resolved", refs
+        assert [(site["line"], site["column"]) for site in refs["references"]] == expected, refs
+        assert all(site["resolution"] == "resolved" and site["kind"] == "call"
+                   for site in refs["references"]), refs
+        deps = get_dependencies(str(project), "main")
+        assert [e["site"] for e in deps["dependencies"]
+                if e["target"].casefold() == qualified.casefold()] == refs["references"]
+    actual = find_references(str(project), "main.delta")
+    assert [(site["kind"], site["resolution"]) for site in actual["references"]] == [
+        ("read", "resolved"), ("read", "resolved"), ("read", "resolved"),
+    ], actual
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before_oop
+
+    # An unverified or nonexistent method must not yield a confirmed site.
+    missing = find_references(str(project), "mcp-semantic-probe::McpProbeDerived.Missing")
+    assert missing["target"]["resolution"] != "resolved"
+    assert not any(site["resolution"] == "resolved" for site in missing["references"])
     main.write_bytes(before[main])
 
     # A unique exact version is not sufficient with a second installed
