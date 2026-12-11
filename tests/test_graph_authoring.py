@@ -14,6 +14,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc import native_bridge
 from openplc_engineering_mcp.openplc.compiler import compile_project
+from openplc_engineering_mcp.openplc.native_project import inspect_native_call_sites
 from openplc_engineering_mcp.openplc.lifecycle import create_project
 from openplc_engineering_mcp.openplc.pou_lifecycle import create_pou, delete_pou, rename_pou
 from openplc_engineering_mcp.openplc.pou_source import split_source
@@ -285,3 +286,118 @@ def test_native_project_function_graph_and_synthetic_return(project: Path, langu
     assert missing["target"]["resolution"] != "resolved"
     assert not any(s["resolution"] == "resolved" for s in missing["references"])
     assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+
+
+@pytest.mark.parametrize(("language", "spec"), [("ld", LD), ("fbd", FBD)])
+def test_native_graph_global_and_gvl_bindings(project: Path, language: str, spec: dict) -> None:
+    create_pou(
+        str(project), "Demo", "program", language, True,
+        declarations_text=DECLARATIONS, graph_spec=spec,
+    )
+    path = project / f"pous/programs/Demo.{language}"
+    envelope = split_source(path.read_text(), "program", "Demo", language)
+    body = json.loads(envelope.body)
+    rung = body["rungs"][0] if language == "ld" else body["rung"]
+    names = {
+        "enable": "Permit", "done": "Plant.Ready",
+        "delayValue": "Plant.Delay", "elapsed": "ElapsedGlobal",
+    }
+    cached: list[dict] = []
+    for node in rung["nodes"]:
+        data = node.get("data", {})
+        variables = [data.get("variable")]
+        variables.extend(conn.get("variable") for conn in data.get("connectedVariables", []))
+        for variable in variables:
+            if variable and variable.get("name") in names:
+                variable["name"] = names[variable["name"]]
+                variable["class"] = "external" if "." not in variable["name"] else "global"
+                cached.append(variable)
+
+    declarations = (
+        "VAR_EXTERNAL\n    Permit : BOOL;\n    ElapsedGlobal : TIME;\nEND_VAR\n"
+        "VAR\n    timer : TON;\nEND_VAR"
+    )
+
+    def publish(text: str = declarations) -> None:
+        path.write_text(envelope.documentation + envelope.header + text
+                        + "\n\n" + json.dumps(body) + "\n" + envelope.terminal)
+
+    publish()
+    document = json.loads((project / "project.json").read_text())
+
+    def global_var(name: str, type_name: str, location: str = "") -> dict:
+        return {
+            "name": name, "class": "global", "type": {"definition": "base-type", "value": type_name},
+            "location": location, "documentation": "", "initialValue": "",
+        }
+
+    data = document.setdefault("data", {})
+    resource = data.setdefault("configuration", {}).setdefault("resource", {})
+    resource["globalVariables"] = [global_var("Permit", "BOOL"), global_var("ElapsedGlobal", "TIME")]
+    resource["tasks"] = [{"name": "Cycle", "triggering": "Cyclic", "interval": "T#20ms", "priority": 0}]
+    resource["instances"] = [{"name": "DemoInstance", "task": "Cycle", "program": "Demo"}]
+    data["globalVariableLists"] = [{
+        "name": "Plant", "variables": [global_var("Ready", "BOOL"), global_var("Delay", "TIME")],
+    }]
+    metadata = project / "project.json"
+    metadata.write_text(json.dumps(document))
+    (project / "pous/programs/TextProbe.st").write_text(
+        "PROGRAM TextProbe\nVAR_EXTERNAL\n    Permit : BOOL;\nEND_VAR\n"
+        "Permit := Plant.Ready;\nEND_PROGRAM\n"
+    )
+    (project / "pous/programs/Shadow.st").write_text(
+        "PROGRAM Shadow\nVAR\n    Permit : BOOL;\nEND_VAR\nPermit := TRUE;\nEND_PROGRAM\n"
+    )
+
+    def confirmed(name: str, owner: str = "Demo") -> list:
+        result = find_references(
+            str(project), name, symbol_kind="global_variable", direction="outgoing", pou_name=owner,
+        )
+        return [s for s in result["references"] if s["resolution"] == "resolved"]
+
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    evidence = inspect_native_call_sites(str(project))
+    assert evidence.snapshot is not None, evidence.status
+    assert len(evidence.graph_blocks) == 1, evidence.status
+    block = evidence.graph_blocks[0]
+    assert {(p.name, p.actual) for p in block.pins if p.actual_global} == (
+        {("PT", "Plant.Delay"), ("ET", "ElapsedGlobal")} if language == "ld" else
+        {("IN", "Permit"), ("PT", "Plant.Delay"), ("Q", "Plant.Ready"), ("ET", "ElapsedGlobal")}
+    ), block
+    deps = get_dependencies(str(project), "Demo")
+    for name, role in (
+        ("Permit", "read"), ("Plant.Ready", "qualified_write"),
+        ("Plant.Delay", "qualified_read"), ("ElapsedGlobal", "write"),
+    ):
+        sites = confirmed(name)
+        assert len(sites) == 1 and sites[0]["kind"] == role and sites[0]["scope"] == "graph", sites
+        assert sites[0]["node_id"] and sites[0]["rung_id"] and sites[0]["line"] is None
+        assert [e["site"] for e in deps["dependencies"]
+                if e["target"] == name and e["site"]["resolution"] == "resolved"] == sites
+    assert [s["kind"] for s in confirmed("Plant.Ready", "TextProbe")] == ["qualified_read"]
+    assert confirmed("Shadow.Permit", "Shadow") == []
+    assert confirmed("Permit", "Shadow") == []
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    # Cached types cannot establish declaration identity. Check the actual
+    # connected pins and the persisted graph variable nodes independently.
+    for variable in cached:
+        if variable["name"] == "Plant.Delay":
+            variable["type"]["value"] = "INT"
+    publish()
+    assert confirmed("Plant.Delay") == []
+    assert confirmed("Plant.Ready")
+
+    # A GVL's constant qualifier and resource input address survive as
+    # metadata restrictions even when the lowering cannot express them.
+    data["globalVariableLists"][0]["qualifier"] = "CONSTANT"
+    resource["globalVariables"][1]["location"] = "%IW0"
+    metadata.write_text(json.dumps(document))
+    assert confirmed("Plant.Ready") == []
+    assert confirmed("ElapsedGlobal") == []
+
+    # Removing a resource external (leaving a same-spelled local) must not
+    # promote a cached global label to a global declaration reference.
+    publish(declarations.replace("VAR_EXTERNAL\n    Permit : BOOL;", "VAR\n    Permit : BOOL;"))
+    assert confirmed("Permit") == []

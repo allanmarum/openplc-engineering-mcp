@@ -875,7 +875,8 @@ def _native_graph_sites(
             ):
                 notes = (
                     "Confirmed: native VAR_EXTERNAL binding to a unique configuration global or GVL member."
-                    if global_target else "Confirmed: native scoped declaration and Editor variable reference."
+                    if global_target else
+                    "Confirmed: native scoped declaration and Editor variable reference."
                 )
                 add(binding.node_id, binding.rung_id, access_role(binding.role == "write"), [
                     notes, "Graph node denotes potential access, not runtime execution.",
@@ -905,7 +906,9 @@ def _native_graph_sites(
                     "Confirmed: native VAR_EXTERNAL binding at a connected graphical pin."
                     if global_target else "Confirmed: native scoped connected-variable identity."
                 )
-                add(block.node_id, block.rung_id, access_role(pin.direction == "output"), [notes, association])
+                add(block.node_id, block.rung_id, access_role(pin.direction == "output"), [
+                    notes, association,
+                ])
             if (
                 kind == "local_variable" and block.target_kind == "pou" and not pin.result
                 and target_path == block.target_path
@@ -1286,7 +1289,8 @@ def find_references(
                     if target_resolution == "ambiguous":
                         site["resolution"] = "ambiguous"
                     _qualify_body_site(site, pou["path"], content, target_canonical, index, call_evidence)
-                if (site["rung_id"], site["node_id"], site["kind"].removeprefix("qualified_")) not in positions:
+                position = (site["rung_id"], site["node_id"], site["kind"].removeprefix("qualified_"))
+                if position not in positions:
                     references.append(site)
             continue
 
@@ -1501,7 +1505,9 @@ def _dependency_edges_for_names(
                 graph_kind = "library_function_block"
             else:
                 continue
-            if graph_kind not in ("pou", "builtin_function_block", "library_function_block", "global_variable"):
+            if graph_kind not in (
+                "pou", "builtin_function_block", "library_function_block", "global_variable",
+            ):
                 continue
             native_graph = _native_graph_sites(call_evidence, source, content, name, graph_kind, index)
             graph_positions = {

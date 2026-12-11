@@ -190,7 +190,8 @@ function directGlobalBindings(model, path, resolver) {
       if (ld && ['contact', 'coil'].includes(node.type)) {
         const allowed = ['default', 'negated', 'risingEdge', 'fallingEdge']
         if (node.type === 'coil') allowed.push('set', 'reset')
-        if (!allowed.includes(data?.variant) || upper(data.variable?.type?.value || '') !== 'BOOL') continue
+        if (!allowed.includes(data?.variant) || typeof data.variable?.type?.value !== 'string' ||
+            upper(data.variable.type.value) !== 'BOOL') continue
         role = node.type === 'contact' ? 'read' : 'write'
         elementType = node.type
       } else if (!ld && ['input-variable', 'output-variable'].includes(node.type) &&

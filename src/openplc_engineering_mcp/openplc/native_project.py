@@ -753,7 +753,8 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
             if is_global:
                 verify_global(name, variable, role == "write")
             graph_sites.add(NativeGraphSite(
-                path, name, binding["nodeId"], binding["rungId"], cast(Literal["read", "write"], role), is_global,
+                path, name, binding["nodeId"], binding["rungId"],
+                cast(Literal["read", "write"], role), is_global,
             ))
 
         block_sites: list[NativeGraphBlock] = []
@@ -884,7 +885,8 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                         verify_global(actual, peer["data"]["variable"], direction == "output")
                 verified_pins.add(NativeGraphPin(
                     name, cast(Literal["input", "output"], direction),
-                    cast(Literal["connected", "wired", "rail"], anchor), actual, proof, result_pin, actual_global,
+                    cast(Literal["connected", "wired", "rail"], anchor),
+                    actual, proof, result_pin, actual_global,
                 ))
             block_sites.append(NativeGraphBlock(
                 path, node_id, rung_id, target,
@@ -897,7 +899,9 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
             tuple(sorted(types, key=lambda x: (x.path, x.target.casefold(), x.target_path))),
             tuple(sorted(library_index.values(), key=lambda x: x.qualified_name.casefold())), pool,
             tuple(sorted(members, key=lambda x: (x.path, x.line, x.column, x.target, x.role, x.anchor))),
-            tuple(sorted(graph_sites, key=lambda x: (x.path, x.rung_id, x.node_id, x.name, x.role, x.is_global))),
+            tuple(sorted(graph_sites, key=lambda x: (
+                x.path, x.rung_id, x.node_id, x.name, x.role, x.is_global,
+            ))),
             tuple(sorted(block_sites, key=lambda x: (x.path, x.rung_id, x.node_id))),
         )
     except (ToolError, UnicodeError, OSError, ValueError, KeyError, TypeError, AttributeError):
