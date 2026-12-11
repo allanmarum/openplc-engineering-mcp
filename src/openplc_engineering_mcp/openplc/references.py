@@ -818,8 +818,8 @@ def _native_member_sites(
         )
         anchor = {
             "named_argument": "Coordinates identify the named formal label.",
-            "positional_call": "Coordinates identify the callee/instance token for the positional association.",
-            "member_root": "Coordinates identify the owning access-path root, not an individual member token.",
+            "positional_call": "Coordinates identify the callee/instance token for positional association.",
+            "member_root": "Coordinates identify the access-path root, not an individual member token.",
         }[binding.anchor]
         notes = [f'Confirmed: native declaration identity "{binding.target}".', anchor]
         if binding.anchor != "member_root":
@@ -1037,7 +1037,9 @@ def find_references(
             })
             target_resolution = "ambiguous"
             local_target = None
-            limitations.append("Structure member and another project symbol share this identity; specify symbol_kind.")
+            limitations.append(
+                "Structure member and another project symbol share this identity; specify symbol_kind."
+            )
         else:
             local_target = None
             candidates = ["data_type_member"]

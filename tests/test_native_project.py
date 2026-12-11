@@ -832,3 +832,30 @@ def test_native_fb_member_identity_is_not_the_root_identity(project: Path) -> No
     incomplete = find_references(str(project), "DriveBlock.Enable", direction="outgoing", pou_name="main")
     assert incomplete["completeness"] == "partial"
     assert not any(site["resolution"] == "resolved" for site in incomplete["references"])
+
+
+
+@pytest.mark.parametrize("target,anchor,name", [
+    ({"owner": "Wrong", "member": "state", "path": "datatypes/MotorState.dt"},
+     "member_root", "state"),
+    ({"owner": "main", "member": "state", "path": "pous/programs/main.st"},
+     "member_root", "state"),
+    ({"owner": "MotorState", "member": "Off", "path": "datatypes/MotorState.dt"},
+     "named_argument", "state"),
+])
+def test_native_member_binding_rejects_mismatched_target(
+    project: Path, monkeypatch: pytest.MonkeyPatch,
+    target: dict[str, str], anchor: str, name: str,
+) -> None:
+    monkeypatch.setattr(native_project, "invoke_native", lambda *args, **kwargs: {
+        "status": "analyzed", "reason": "probe", "bindings": [],
+        "memberBindings": [{
+            "role": "write", "anchor": anchor, "name": name,
+            "location": {"path": "pous/programs/main.st", "line": 5, "column": 1},
+            "target": target,
+        }],
+    })
+    evidence = native_project.inspect_native_call_sites(str(project))
+    assert evidence.snapshot is None
+    assert not evidence.members
+    assert evidence.status.startswith("incomplete")
