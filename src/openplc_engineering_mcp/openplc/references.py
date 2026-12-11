@@ -999,8 +999,8 @@ def find_references(
         raise ToolError('pou_name is required when direction is "outgoing" or "both"')
 
     limitations: list[str] = [
-        "Scoped ST calls and variable references use native semantic evidence; "
-        "other sites are candidates.",
+        "Scoped ST calls and variable references and supported direct LD/FBD variable nodes use "
+        "native semantic evidence; other sites are candidates.",
         "Python and C++ dynamic references are classified unsupported/unresolved.",
         "Explicit library::callable identities require a verified selected .stlib and native binding; "
         "unqualified library names retain existing project-symbol search behavior.",
@@ -1169,6 +1169,21 @@ def find_references(
             for site in graph_sites:
                 if local_target is not None:
                     _qualify_local_site(site, [], local_target[1], target_resolution, index)
+                    if (target_resolution == "resolved" and call_evidence.snapshot is not None
+                            and call_evidence.snapshot.files.get(pou["path"]) == content.encode("utf-8")):
+                        matches = [
+                            binding for binding in call_evidence.graph
+                            if binding.path == pou["path"] and binding.node_id == site["node_id"]
+                            and binding.rung_id == site["rung_id"]
+                            and _casefold_equal(binding.name, local_target[1])
+                        ]
+                        if len(matches) == 1:
+                            site["kind"] = matches[0].role
+                            site["resolution"] = "resolved"
+                            site["notes"] = [
+                                "Confirmed: native scoped declaration and Editor variable reference.",
+                                "Graph node denotes potential access, not runtime execution.",
+                            ]
                 else:
                     if target_resolution == "ambiguous":
                         site["resolution"] = "ambiguous"

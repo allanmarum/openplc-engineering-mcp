@@ -314,3 +314,5 @@ Reproduce this opt-in start/stop check with the pinned installed CLI on
 PATH and OPENPLC_MCP_QUALIFY_SIMULATOR=1 uv run pytest
 tests/test_native_simulation.py. The test uses a disposable project and
 user-data directory; it does not upload, attach to, or control a PLC.
+
+Mixed ST/LD/FBD signature navigation reuses the native graphical parser, flow schemas and Editor ST signature serializer. Only persisted ST body coordinates are projected; native direct scalar variable references additionally use verified graphical node/rung identity. Graphical block/pin binding, implicit GVL lowering and unsupported language contexts remain partial.

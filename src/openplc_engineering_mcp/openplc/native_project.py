@@ -321,6 +321,17 @@ class NativeMemberSite:
 
 
 @dataclass(frozen=True)
+class NativeGraphSite:
+    """A native direct graph access anchored to a persisted node identity."""
+
+    path: str
+    name: str
+    node_id: str
+    rung_id: str
+    role: Literal["read", "write"]
+
+
+@dataclass(frozen=True)
 class NativeCallEvidence:
     """Qualified ST calls and scoped variables tied to one immutable snapshot."""
 
@@ -332,6 +343,7 @@ class NativeCallEvidence:
     libraries: tuple[NativeLibraryCallable, ...] = ()
     pool: LibraryPool | None = None
     members: tuple[NativeMemberSite, ...] = ()
+    graph: tuple[NativeGraphSite, ...] = ()
 
     def verify_current(self) -> None:
         if self.snapshot is not None:
@@ -424,8 +436,11 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
         member_bindings = result.get("memberBindings", [])
         if not isinstance(member_bindings, list) or len(result["bindings"]) + len(member_bindings) > 10000:
             raise ToolError("Invalid native member binding projection")
+        graph_bindings = result.get("graphBindings", [])
+        if not isinstance(graph_bindings, list) or len(graph_bindings) > 10000:
+            raise ToolError("Invalid native graph binding projection")
         if result["status"] != "analyzed":
-            if result["bindings"] or type_bindings or library_symbols or member_bindings:
+            if result["bindings"] or type_bindings or library_symbols or member_bindings or graph_bindings:
                 raise ToolError("Incomplete native analysis returned call bindings")
             return NativeCallEvidence(None, frozenset(), result["status"] + ": " + result["reason"])
         allowed = {
@@ -514,7 +529,8 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                 target_path = Path(target["path"])
                 if (target["path"] not in snapshot.files or len(target_path.parts) < 3
                         or target_path.parts[:2] != ("pous", "function-blocks")
-                        or target_path.stem != target["name"] or target_path.suffix.lower() != ".st"):
+                        or target_path.stem != target["name"]
+                        or target_path.suffix.lower() not in (".st", ".ld", ".fbd")):
                     raise ToolError("Invalid native FB declaration identity")
                 target_name = target["name"]
             if kind in {"library_function", "library_fb_instance", "library_method"}:
@@ -543,7 +559,8 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
             target = binding.get("target")
             if (
                 len(source.parts) < 3 or source.parts[0] != "pous" or source.parts[1] not in _FOLDERS
-                or source.suffix.lower() != ".st" or binding["path"] not in snapshot.files
+                or source.suffix.lower() not in (".st", ".ld", ".fbd")
+                or binding["path"] not in snapshot.files
                 or not isinstance(target, dict) or not isinstance(target.get("name"), str)
                 or not isinstance(target.get("path"), str)
             ):
@@ -584,7 +601,7 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
             target_kind: Literal["local_variable", "data_type_member"]
             if (len(target_path.parts) >= 3 and target_path.parts[0] == "pous"
                     and target_path.parts[1] in ("functions", "function-blocks")
-                    and target_path.suffix.lower() == ".st"):
+                    and target_path.suffix.lower() in (".st", ".ld", ".fbd")):
                 target_kind = "local_variable"
                 if anchor == "member_root" and target_path.parts[1] != "function-blocks":
                     raise ToolError("Invalid native FB member target")
@@ -604,13 +621,64 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                 cast(Literal["read", "write", "inout"], role),
                 cast(Literal["named_argument", "positional_call", "member_root"], anchor),
             ))
+        # Recheck the node/rung anchor against exact captured graphical
+        # bytes, independent of any UI label normalization.
+        graph_sites: set[NativeGraphSite] = set()
+        graph_nodes: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
+        for binding in graph_bindings:
+            if not isinstance(binding, dict) or not all(
+                isinstance(binding.get(key), str) and binding[key]
+                for key in ("path", "name", "nodeId", "rungId", "role")
+            ):
+                raise ToolError("Invalid native graph reference identity")
+            path = binding["path"]
+            source = Path(path)
+            role, name = binding["role"], binding["name"]
+            if (
+                len(source.parts) < 3 or source.parts[0] != "pous" or source.parts[1] not in _FOLDERS
+                or source.suffix.lower() not in (".ld", ".fbd") or path not in snapshot.files
+                or role not in ("read", "write") or not name.isidentifier()
+            ):
+                raise ToolError("Invalid native graph reference source")
+            if path not in graph_nodes:
+                language = _LANGUAGES[source.suffix.lower()]
+                envelope = split_source(
+                    snapshot.files[path].decode("utf-8"), _FOLDERS[source.parts[1]], source.stem, language,
+                )
+                body = json.loads(envelope.body)
+                if not isinstance(body, dict) or body.get("name") != source.stem:
+                    raise ToolError("Invalid native graph body identity")
+                rungs = body["rungs"] if language == "ld" else [body["rung"]]
+                nodes: dict[tuple[str, str], dict[str, Any]] = {}
+                for rung in rungs:
+                    rung_id = rung.get("id", "rung-0" if language == "fbd" else None)
+                    if not isinstance(rung_id, str) or not rung_id:
+                        raise ToolError("Invalid native graph rung identity")
+                    for node in rung["nodes"]:
+                        key = (rung_id, node["id"])
+                        if key in nodes:
+                            raise ToolError("Duplicate native graph node identity")
+                        nodes[key] = node
+                graph_nodes[path] = nodes
+            node = graph_nodes[path].get((binding["rungId"], binding["nodeId"]))
+            if not node or node.get("type") not in (
+                ("contact", "input-variable") if role == "read" else ("coil", "output-variable")
+            ):
+                raise ToolError("Invalid native graph node access role")
+            variable = node.get("data", {}).get("variable", {})
+            if not isinstance(variable.get("name"), str) or variable["name"].casefold() != name.casefold():
+                raise ToolError("Native graph variable differs from persisted node")
+            graph_sites.add(NativeGraphSite(
+                path, name, binding["nodeId"], binding["rungId"], cast(Literal["read", "write"], role),
+            ))
         return NativeCallEvidence(
             snapshot, frozenset(sites), "analyzed: " + result["reason"], ordered,
             tuple(sorted(types, key=lambda x: (x.path, x.target.casefold(), x.target_path))),
             tuple(sorted(library_index.values(), key=lambda x: x.qualified_name.casefold())), pool,
             tuple(sorted(members, key=lambda x: (x.path, x.line, x.column, x.target, x.role, x.anchor))),
+            tuple(sorted(graph_sites, key=lambda x: (x.path, x.rung_id, x.node_id, x.name, x.role))),
         )
-    except (ToolError, UnicodeError, OSError):
+    except (ToolError, UnicodeError, OSError, ValueError, KeyError, TypeError, AttributeError):
         return NativeCallEvidence(
             None, frozenset(), "incomplete: native call projection could not be verified",
         )

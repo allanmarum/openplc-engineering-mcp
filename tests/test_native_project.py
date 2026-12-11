@@ -922,3 +922,65 @@ def test_native_member_binding_rejects_mismatched_target(
     assert evidence.snapshot is None
     assert not evidence.members
     assert evidence.status.startswith("incomplete")
+
+
+
+@pytest.mark.parametrize("language", ["ld", "fbd"])
+def test_native_mixed_graph_signature_and_local_references(project: Path, language: str) -> None:
+    from openplc_engineering_mcp.openplc.native_bridge import invoke_native
+
+    blocks = project / "pous/function-blocks"
+    blocks.mkdir()
+    declarations = "VAR_INPUT\n    enable : BOOL;\nEND_VAR\nVAR_OUTPUT\n    done : BOOL;\nEND_VAR"
+    spec = (
+        {"rungs": [{"elements": [
+            {"kind": "contact", "variable": "enable"}, {"kind": "coil", "variable": "done"},
+        ]}]}
+        if language == "ld" else {
+            "nodes": [
+                {"id": "enableNode", "kind": "input-variable", "variable": "enable"},
+                {"id": "doneNode", "kind": "output-variable", "variable": "done"},
+            ],
+            "edges": [{"source": "enableNode", "source_port": "output-variable",
+                       "target": "doneNode", "target_port": "input-variable"}],
+        }
+    )
+    body = invoke_native(
+        "build_graph", declarations, language=language, name="GraphFB",
+        kind="function-block", spec=json.dumps(spec),
+    )
+    graph_path = blocks / f"GraphFB.{language}"
+    graph_path.write_text(
+        f"FUNCTION_BLOCK GraphFB\n{declarations}\n\n{json.dumps(body, indent=2)}\nEND_FUNCTION_BLOCK\n"
+    )
+    (project / "pous/programs/main.st").write_text(
+        "PROGRAM main\nVAR\n    instance : GraphFB;\n    ready : BOOL;\n"
+        "    doneFlag : BOOL;\nEND_VAR\ninstance(Enable := ready, Done => doneFlag);\nEND_PROGRAM\n"
+    )
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    refs = find_references(str(project), "GraphFB")
+    assert [(s["pou_name"], s["kind"], s["resolution"], s["line"], s["column"])
+            for s in refs["references"]] == [("main", "call", "resolved", 1, 1)], refs
+    for target, role, formal_role in (
+        ("enable", "read", "qualified_write"), ("done", "write", "qualified_read"),
+    ):
+        result = find_references(str(project), f"GraphFB.{target}")
+        assert {(s["pou_name"], s["kind"], s["resolution"], s["scope"])
+                for s in result["references"]} == {
+            ("GraphFB", role, "resolved", "graph"), ("main", formal_role, "resolved", "body"),
+        }, result
+        assert all(s["node_id"] and s["rung_id"] and s["line"] is None
+                   for s in result["references"] if s["scope"] == "graph")
+    deps = get_dependencies(str(project), "main")
+    assert [edge["site"] for edge in deps["dependencies"]
+            if edge["target"] == "GraphFB" and edge["kind"] == "call"] == refs["references"]
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    # Duplicate persisted identity must never become qualified navigation.
+    rung = body["rungs"][0] if language == "ld" else body["rung"]
+    rung["nodes"].append(rung["nodes"][0])
+    graph_path.write_text(
+        f"FUNCTION_BLOCK GraphFB\n{declarations}\n\n{json.dumps(body, indent=2)}\nEND_FUNCTION_BLOCK\n"
+    )
+    invalid = find_references(str(project), "GraphFB.enable")
+    assert not any(s["resolution"] == "resolved" for s in invalid["references"]), invalid

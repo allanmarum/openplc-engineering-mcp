@@ -10,15 +10,16 @@ const {
   prepareLibraries, qualifyLibrarySymbols, qualifiedLibraryLineage, qualifyLibraryMethods,
 } = require('./native_semantic_libraries.cjs')
 const { createAccessResolver } = require('./native_semantic_access.cjs')
+const { prepareGraphs, directVariableBindings } = require('./native_semantic_graph.cjs')
 
 // Use the pinned analyzer on the exact persisted ST source set. Keep the
 // existing persisted-file coordinate convention separate from MCP body sites.
-function analyzeSources(upstream, raw, context = null, libraries = []) {
+function analyzeSources(upstream, raw, context = null, libraries = [], stubs = new Map()) {
   const sources = [...raw.dataTypeFiles, ...raw.pouFiles]
   const locations = []
   let line = 1
   const source = sources.map(file => {
-    let text = file.content.replace(/\r\n/g, '\n')
+    let text = (stubs.get(file.relativePath) ?? file.content).replace(/\r\n/g, '\n')
     let insertedAt = 0, insertedLines = 0
     const extra = context?.prefixByPath.get(file.relativePath)
     if (extra) {
@@ -67,8 +68,8 @@ function inspectCallBindings(upstream, request) {
   const { raw, expected, type, libraryArchives = [] } = JSON.parse(request.source)
   const unsupported = reason => ({ status: 'unsupported', reason, bindings: [] })
   if (type !== 'plc-project' || !expected.length ||
-      expected.some(p => p.language !== 'st')) {
-    return unsupported('Scoped semantic qualification requires an ST-only PLC project')
+      expected.some(p => !['st', 'ld', 'fbd'].includes(p.language))) {
+    return unsupported('Scoped semantic qualification requires ST, LD or FBD PLC project sources')
   }
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
   const stored = JSON.parse(raw.projectJson)
@@ -85,11 +86,20 @@ function inspectCallBindings(upstream, request) {
         (!Array.isArray(value) || value.length))) {
     return unsupported('External engineering context is not reconstructed by this scoped analyzer')
   }
-  const context = prepareContext(upstream, schemas, resource, data.globalVariableLists === undefined ? [] : data.globalVariableLists, expected)
+  const mixed = expected.some(p => p.language !== 'st')
+  // GVL lowering is body-sensitive. Do not generate implicit externals for
+  // opaque graph signatures until graphical GVL binding is qualified.
+  if (mixed && data.globalVariableLists?.length) {
+    return unsupported('Graphical GVL semantic context is not yet qualified')
+  }
+  const graphContext = mixed ? prepareGraphs(upstream, raw, expected) : { stubs: new Map(), models: new Map() }
+  const context = prepareContext(upstream, schemas, resource, data.globalVariableLists === undefined ? [] : data.globalVariableLists,
+    expected.map(p => p.language === 'st' ? p : { ...p, body: '' }))
   if (context?.unsupported) return unsupported(context.unsupported)
   const libraries = prepareLibraries(upstream, refs, libraryArchives)
   if (libraries?.unsupported) return unsupported(libraries.unsupported)
-  const { compiler, result, locate } = analyzeSources(upstream, raw, context, libraries?.archives || [])
+  const { compiler, result, locate } = analyzeSources(
+    upstream, raw, context, libraries?.archives || [], graphContext.stubs)
   libraries?.verify()
   if (result.errors.length || !result.ast || !result.symbolTables) {
     return { status: 'analysis_errors', reason: 'STruC++ did not return an error-free analyzed source set', bindings: [] }
@@ -145,6 +155,7 @@ function inspectCallBindings(upstream, request) {
   const bindings = []
   const typeBindings = []
   const memberBindings = []
+  const graphBindings = []
   const limit = 10000
   // Return a physical owner and actual native declaration identity. These
   // relationships navigate to an interface/structure member; none grants
@@ -207,6 +218,12 @@ function inspectCallBindings(upstream, request) {
     if (owner.kind === 'FunctionDeclaration') recordType(owner.returnType, null, null)
     typeBindings.push(...referenced.values())
     if (typeBindings.length > limit) return unsupported('Native datatype projection exceeds its result limit')
+    if (graphContext.models.has(path)) {
+      graphBindings.push(...directVariableBindings(upstream, graphContext.models.get(path), path, owner, scope))
+      if (graphBindings.length > limit) return unsupported('Native graph reference projection exceeds its result limit')
+      // Synthetic bodies are never persisted body sites.
+      continue
+    }
     const ownDeclarations = new Set(owner.varBlocks
       .filter(block => !['VAR_GLOBAL', 'VAR_EXTERNAL'].includes(block.blockType))
       .flatMap(block => block.declarations))
@@ -522,8 +539,10 @@ function inspectCallBindings(upstream, request) {
       }
     }
   }
-  return { status: 'analyzed', reason: 'Scoped project calls, datatype and variable references in an error-free ST source set',
-    bindings, typeBindings, memberBindings, librarySymbols: [
+  return { status: 'analyzed', reason: mixed
+    ? 'Scoped ST bodies and verified native LD/FBD signatures/direct variable nodes'
+    : 'Scoped project calls, datatype and variable references in an error-free ST source set',
+    bindings, typeBindings, memberBindings, graphBindings, librarySymbols: [
       ...librarySymbols.values(), ...libraryMethods.methods.values(),
     ].map(item => item.identity) }
 }
