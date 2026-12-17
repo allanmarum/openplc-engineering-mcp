@@ -77,6 +77,14 @@ Load before adding new capabilities. It defines what exists now and what is inte
 
 Load for the expanded development tool surface, D1 OpenPLC baseline, workspace mutation policy, and extension rules.
 
+### [`native-first.md`](native-first.md)
+
+Load for native bridge setup, reuse boundaries, and supported graph-spec authoring.
+
+### [`pou-lifecycle-qualification.md`](pou-lifecycle-qualification.md)
+
+Load for tested lifecycle cases, partial support, safety blocks, and Stage 6 evidence.
+
 ### [`release-contract.md`](release-contract.md)
 
 Load for the frozen thirteen-tool research release contract (revision 1).
@@ -87,50 +95,7 @@ Load only when a task depends on the research objective or experimental design o
 
 ## Source map
 
-The implementation is intentionally small and organized by domain responsibility:
-
-| File | Responsibility |
-| --- | --- |
-| `src/openplc_engineering_mcp/server.py` | MCP server creation, tool registrations, annotations, and stdio entry point |
-| `src/openplc_engineering_mcp/openplc/overview.py` | Concise engineering navigation composed from existing inspection operations |
-| `src/openplc_engineering_mcp/openplc/project.py` | Project loading preconditions, shallow validation, parsed-document loading, configuration-resource and structure inspection, and shared source-file scanning |
-| `src/openplc_engineering_mcp/openplc/execution.py` | Task and Program Instance inspection from OpenPLC execution configuration |
-| `src/openplc_engineering_mcp/openplc/io.py` | Active device-board and current local physical I/O mapping inspection |
-| `src/openplc_engineering_mcp/openplc/pou_source.py` | Lossless native POU envelope construction and field replacement |
-| `src/openplc_engineering_mcp/openplc/pou_lifecycle.py` | Guarded POU lifecycle (D3 draft) |
-| `src/openplc_engineering_mcp/openplc/pou_namespace.py` | Configured native library and workspace namespace |
-| `src/openplc_engineering_mcp/openplc/pou_refactor.py` | Conservative exact-span identity/reference plans |
-| `src/openplc_engineering_mcp/openplc/pou_transaction.py` | Staged multi-file POU publication and verified rollback |
-| `src/openplc_engineering_mcp/openplc/pous.py` | POU discovery, reading, structured inspection, language mapping, containment checks, name deduplication, and guarded POU field updating |
-| `src/openplc_engineering_mcp/openplc/variables.py` | POU variable extraction from current source declarations and resource-level global variable inspection |
-| `src/openplc_engineering_mcp/openplc/datatypes.py` | Project-defined data-type discovery and normalization from current `datatypes/**/*.dt` files |
-| `src/openplc_engineering_mcp/openplc/languages.py` | Language capability matrix and LD/FBD engineering vocabulary |
-| `src/openplc_engineering_mcp/openplc/symbols.py` | Engineering symbol discovery |
-| `src/openplc_engineering_mcp/openplc/references.py` | Reference, dependency, and symbol-name navigation |
-| `src/openplc_engineering_mcp/openplc/graphical.py` | POU envelope parsing and LD/FBD domain graph extraction |
-| `src/openplc_engineering_mcp/openplc/lexical.py` | Comment/string-aware identifier scanning |
-| `src/openplc_engineering_mcp/openplc/workspace.py` | Authorized workspace roots and safe lifecycle source/destination resolution |
-| `src/openplc_engineering_mcp/openplc/recovery.py` | Persistent metadata recovery record and unsafe-operation guard |
-| `src/openplc_engineering_mcp/openplc/lifecycle.py` | create/metadata/clone/export/import project lifecycle |
-| `src/openplc_engineering_mcp/openplc/compiler.py` | `openplc-cli` compilation, JSON output parsing, and process-local diagnostics |
-| `tests/test_server.py` | MCP-level contract tests using the official SDK client |
-| `tests/test_overview.py` | Engineering overview composition, ordering, library behavior, and errors |
-| `tests/test_project.py` | Project behavior tests |
-| `tests/test_execution.py` | Execution configuration behavior tests |
-| `tests/test_io.py` | Physical I/O configuration behavior tests |
-| `tests/test_pous.py` | POU discovery, reading, structured inspection, and update behavior tests |
-| `tests/test_variables.py` | POU and resource-level global variable inspection tests |
-| `tests/test_datatypes.py` | Project-defined data-type inspection tests |
-| `tests/test_languages.py` | Language capability and graphical vocabulary tests |
-| `tests/test_structured_pous.py` | Structured POU and domain graph inspection tests |
-| `tests/test_references.py` | Symbol discovery and reference navigation tests |
-| `tests/test_lexical.py` | Comment/string-aware lexical scanning tests |
-| `tests/test_multilingual_native.py` | Native multilingual fixture and compile evidence when openplc-cli is available |
-| `tests/test_lifecycle.py` | Metadata, clone, export, import, and create policy tests |
-| `tests/test_lifecycle_native.py` | Native openplc-cli create/compile evidence for the pinned Runtime v4 target when available |
-| `tests/test_workspace.py` | Authorized workspace root policy tests |
-| `tests/test_compiler.py` | Compiler and diagnostics behavior tests |
-| `pyproject.toml` | Package metadata, dependencies, scripts, linting, and type-checking configuration |
+The [architecture](architecture.md#module-responsibilities) describes module responsibilities; the task routing table above identifies relevant source and tests. The native bridge and its reuse boundaries are covered in [native-first](native-first.md#native-reuse-audit), and the POU lifecycle transaction and qualification tests in the [capability audit](pou-lifecycle-qualification.md).
 
 ## Documentation maintenance
 
