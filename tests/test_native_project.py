@@ -59,6 +59,65 @@ def test_native_project_and_structural_reference_evidence(project: Path) -> None
     assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
 
 
+def test_scoped_editor_impact_remains_candidate_evidence(project: Path) -> None:
+    source = project / "pous/programs/main.st"
+    source.write_text(source.read_text().replace("state := Off;", "state := Off; (* state *)"))
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    result = find_references(str(project), "main.state", native_evidence=True)
+    assert "native_evidence" in result
+    evidence = result["native_evidence"]
+    assert evidence["search_query"] == "state"
+    assert evidence["total_matches"] >= 3
+    impact = evidence["variable_impact"]
+    assert impact["status"] == "analyzed"
+    assert impact["scope"] == "local"
+    assert impact["owner"] == "main"
+    assert impact["total_references"] == 2  # Editor text scan includes the comment
+    assert any(site["kind"] == "write" and site["resolution"] == "resolved"
+               for site in result["references"])
+    assert result["completeness"] == "partial"
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+
+def test_native_project_reuses_supplied_snapshot(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    snapshot = capture_native_project(str(project))
+    source = project / "pous/programs/main.st"
+    original = source.read_bytes()
+    source.write_text(source.read_text().replace("state := Off", "state := On"))
+    actual_invoke = native_project.invoke_native
+
+    def restore_before_bridge(operation: object, payload: str, **fields: str) -> object:
+        # A temporary intervening revision must not become the search input.
+        assert "state := Off" in payload
+        source.write_bytes(original)
+        return actual_invoke(operation, payload, **fields)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(native_project, "invoke_native", restore_before_bridge)
+    result = inspect_native_project(str(project), query="state", _snapshot=snapshot)
+    assert result["snapshot_hash"] == snapshot.snapshot_hash
+
+
+def test_editor_global_impact_respects_external_scope(project: Path) -> None:
+    metadata = json.loads((project / "project.json").read_text())
+    metadata["data"]["configuration"]["resource"]["globalVariables"] = [{
+        "name": "Permit", "class": "global", "type": {"definition": "base-type", "value": "BOOL"},
+        "location": "", "initialValue": "", "documentation": "",
+    }]
+    (project / "project.json").write_text(json.dumps(metadata))
+    (project / "pous/programs/main.st").write_text(
+        "PROGRAM main\nVAR_EXTERNAL\n Permit : BOOL;\nEND_VAR\nPermit := TRUE;\nEND_PROGRAM\n"
+    )
+    (project / "pous/programs/Other.st").write_text(
+        "PROGRAM Other\nVAR\n Permit : BOOL;\nEND_VAR\nPermit := FALSE;\nEND_PROGRAM\n"
+    )
+    result = inspect_native_project(str(project), query="Permit", kind="global_variable")
+    impact = result["evidence"]["variable_impact"]
+    assert impact["status"] == "analyzed" and impact["scope"] == "global"
+    assert {ref["pouName"] for ref in impact["references"]} == {"main"}
+    unsupported = inspect_native_project(str(project), query="Plant.Ready", kind="global_variable")
+    assert unsupported["evidence"]["variable_impact"]["status"] == "unsupported"
+
+
 def test_native_project_model_projection_and_revision(project: Path) -> None:
     first = inspect_native_project(str(project), include_model=True)
     assert not first["warnings"]
