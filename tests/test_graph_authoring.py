@@ -14,8 +14,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc import native_bridge
 from openplc_engineering_mcp.openplc.compiler import compile_project
-from openplc_engineering_mcp.openplc.native_project import inspect_native_call_sites
 from openplc_engineering_mcp.openplc.lifecycle import create_project
+from openplc_engineering_mcp.openplc.native_project import inspect_native_call_sites
 from openplc_engineering_mcp.openplc.pou_lifecycle import create_pou, delete_pou, rename_pou
 from openplc_engineering_mcp.openplc.pou_source import split_source
 from openplc_engineering_mcp.openplc.pous import read_pou, update_pou
@@ -130,6 +130,30 @@ def test_bad_fbd_replacement_keeps_exact_bytes(project: Path) -> None:
             graph_spec=FBD,
         )
     assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(("language", "spec"), [("ld", LD), ("fbd", FBD)])
+def test_editor_impact_and_qualified_graph_site_share_anchor(
+    project: Path, language: str, spec: dict,
+) -> None:
+    (project / "project.json").write_text(json.dumps({
+        "meta": {"name": "Graph", "type": "plc-project"},
+        "data": {"pous": [], "dataTypes": [], "libraries": [], "globalVariableLists": [],
+                 "configuration": {"resource": {"tasks": [], "instances": [], "globalVariables": []}}},
+    }))
+    create_pou(str(project), "Demo", "program", language, True,
+               declarations_text=DECLARATIONS, graph_spec=spec)
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    result = find_references(str(project), "Demo.enable", native_evidence=True)
+    assert "native_evidence" in result
+    impact = result["native_evidence"]["variable_impact"]
+    assert impact["status"] == "analyzed"
+    nodes = {item["nodeId"] for item in impact["references"] if "nodeId" in item}
+    qualified = [site for site in result["references"]
+                 if site["kind"] == "read" and site["resolution"] == "resolved"]
+    assert qualified and all(site["node_id"] in nodes for site in qualified)
+    assert result["completeness"] == "partial"
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
 
 
 @pytest.mark.skipif(shutil.which("openplc-cli") is None, reason="native compiler required")

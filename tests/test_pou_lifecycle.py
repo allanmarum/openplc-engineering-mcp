@@ -386,6 +386,28 @@ def test_delete_referenced_then_unreferenced_pou(project: Path) -> None:
     assert not (project / "pous/functions/Compute.st").exists()
 
 
+def test_incomplete_binding_never_authorizes_call_rewrite_or_delete(
+    project: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openplc_engineering_mcp.openplc import references
+    from openplc_engineering_mcp.openplc.native_project import NativeCallEvidence
+
+    fn = create_pou(str(project), "Compute", "function", "st", True, return_type="INT",
+                    body_text="Compute := 7;")
+    caller = create_pou(str(project), "Caller", "program", "st", True,
+                        declarations_text="VAR\n result : INT;\nEND_VAR", body_text="result := Compute();")
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    monkeypatch.setattr(references, "inspect_native_call_sites", lambda _: NativeCallEvidence(
+        None, frozenset(), "incomplete: injected failure",
+    ))
+    with pytest.raises(ToolError, match="unresolved or ambiguous reference"):
+        rename_pou(str(project), "Compute", "ComputeNew", fn["content_hash"], True,
+                   {"pous/programs/Caller.st": caller["content_hash"]})
+    with pytest.raises(ToolError, match="referenced by POU Caller"):
+        delete_pou(str(project), "Compute", fn["content_hash"])
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+
 def test_refactor_rejects_opaque_host_language_even_without_name(project: Path) -> None:
     target = create_pou(str(project), "Compute", "function", "st", True, return_type="INT",
                         body_text="Compute := 7;")

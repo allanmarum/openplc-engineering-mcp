@@ -249,10 +249,13 @@ def _validate_result(
 
 
 def inspect_native_project(
-    project_path: str, *, query: str = "", kind: str = "", include_model: bool = False
+    project_path: str, *, query: str = "", kind: str = "", include_model: bool = False,
+    _snapshot: NativeProjectSnapshot | None = None,
 ) -> dict[str, Any]:
     """Return a verified native projection; detailed model data is private and opt-in."""
-    snapshot = capture_native_project(project_path)
+    snapshot = _snapshot or capture_native_project(project_path)
+    if snapshot.root != resolve_project_root(project_path):
+        raise ToolError("Native project snapshot belongs to a different project")
     payload = _native_payload(snapshot, include_model=include_model)
     result = invoke_native("project_model", payload, query=query, kind=kind)
     snapshot.verify_current()
@@ -854,6 +857,8 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                             or not same_name(conn.get("variable", {}).get("name"), actual)):
                         raise ToolError("Native connected variable differs from persisted pin")
                     if actual_global:
+                        if not isinstance(actual, str):
+                            raise ToolError("Invalid native global variable anchor")
                         verify_global(actual, conn["variable"], direction == "output")
                     proof = str(connection_index)
                 else:
@@ -882,6 +887,8 @@ def inspect_native_call_sites(project_path: str) -> NativeCallEvidence:
                     ):
                         raise ToolError("Native graph wire differs from persisted variable endpoint")
                     if actual_global:
+                        if not isinstance(actual, str):
+                            raise ToolError("Invalid native global variable anchor")
                         verify_global(actual, peer["data"]["variable"], direction == "output")
                 verified_pins.add(NativeGraphPin(
                     name, cast(Literal["input", "output"], direction),

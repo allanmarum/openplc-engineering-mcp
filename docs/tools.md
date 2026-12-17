@@ -466,6 +466,8 @@ For supported error-free ST sources, native datatype declaration identities are 
 
 When requested, `native_evidence` contains native Editor search candidates, data-type/GVL impact and STruC++ analysis for self-contained ST sources. Native AST locations are 1-based in persisted files (not body-relative). This evidence is independently scoped to the entire native snapshot; AST name matches and type annotations are not binding proof. Analysis errors suppress AST references; unsupported configurations are explicit. See [native model inspection](native-first.md#native-model-inspection).
 
+For `POU.Variable`, Editor search uses the variable segment and reports it as `search_query`; the search remains whole-project and can include unrelated names. `variable_impact` uses the Editor's variable impact helper for uniquely identified local declarations and resource globals. Its references are candidates: the Editor's textual scan includes comments and strings, and its global scan only covers POUs with matching external declarations. Qualified GVL members are not covered by this variable-impact projection. Counts can be truncated and do not prove absence, binding, execution, or safe edits. When scoped semantic evidence is available, both native projections use the same captured bytes; the snapshot is checked again after inspection.
+
 ## `get_dependencies`
 
 Input:

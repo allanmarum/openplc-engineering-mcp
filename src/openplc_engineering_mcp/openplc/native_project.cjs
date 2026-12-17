@@ -605,6 +605,46 @@ function semanticEvidence(upstream, raw, data, query, limit) {
   }
 }
 
+// Editor impact is candidate discovery. In particular its textual scan also
+// finds comments and strings and its global scan only visits VAR_EXTERNALs.
+// Never use this output as binding, absence, or mutation authorization.
+function variableImpact(upstream, data, query, kind, limit) {
+  if (!['local_variable', 'global_variable'].includes(kind)) return null
+  const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/
+  const equal = (a, b) => a.toLowerCase() === b.toLowerCase()
+  let variable, owner = '', scope
+  if (kind === 'local_variable') {
+    const parts = query.split('.')
+    if (parts.length !== 2 || !parts.every(part => identifier.test(part))) {
+      return { status: 'unsupported', reason: 'Expected POU.Variable identity' }
+    }
+    const owners = data.pous.filter(p => equal(p.name, parts[0]))
+    const vars = owners.length === 1
+      ? owners[0].interface.variables.filter(v => equal(v.name, parts[1])) : []
+    if (vars.length !== 1 || ['external', 'global'].includes(vars[0].class)) {
+      return { status: 'unsupported', reason: 'Local declaration is absent or ambiguous' }
+    }
+    owner = owners[0].name
+    variable = vars[0]
+    scope = 'local'
+  } else {
+    if (!identifier.test(query)) return { status: 'unsupported', reason: 'GVL members require separate impact analysis' }
+    const vars = data.configurations.resource.globalVariables.filter(v => equal(v.name, query))
+    if (vars.length !== 1) return { status: 'unsupported', reason: 'Resource global is absent or ambiguous' }
+    variable = vars[0]
+    scope = 'global'
+  }
+  const ladders = data.pous.filter(p => p.body.language === 'ld').map(p => p.body.value)
+  const fbds = data.pous.filter(p => p.body.language === 'fbd').map(p => p.body.value)
+  const find = upstream('./src/frontend/utils/variable-references').findAllReferencesToVariable
+  const impact = find(variable.name, variable.type, owner, data.pous, ladders, fbds, scope)
+  return {
+    status: 'analyzed', scope, name: variable.name, owner: owner || null,
+    total_references: impact.totalReferences, references: impact.references.slice(0, limit),
+    truncated: impact.totalReferences > limit,
+  }
+}
+
 function inspectProject(upstream, request) {
   const { raw, expected, name, type, includeModel = false } = JSON.parse(request.source)
   const parsed = upstream('./src/backend/shared/utils/parse-project-files')
@@ -717,15 +757,18 @@ function inspectProject(upstream, request) {
   }
   if (!request.query) return projection
   const search = upstream('./src/frontend/utils/PLC/project-search').searchProject
-  const result = search(data, request.query, {
+  const localParts = request.kind === 'local_variable' ? request.query.split('.') : []
+  const searchQuery = localParts.length === 2 ? localParts[1] : request.query
+  const result = search(data, searchQuery, {
     caseSensitive: false, regularExpression: false, elementFilters: [],
   })
   if (!result.ok) throw new Error('Native project search failed')
   const limit = 250
   const evidence = {
-    scope: 'whole_project', total_matches: result.matches.length,
+    scope: 'whole_project', search_query: searchQuery, total_matches: result.matches.length,
     matches: result.matches.slice(0, limit), truncated: result.matches.length > limit,
     type_references: [], global_variable_list_references: null,
+    variable_impact: variableImpact(upstream, data, request.query, request.kind, limit),
   }
   if (request.kind === 'data_type' && data.dataTypes.some(d => d.name.toLowerCase() === request.query.toLowerCase())) {
     const find = upstream('./src/frontend/utils/data-type-references').findAllReferencesToDataType
@@ -743,7 +786,7 @@ function inspectProject(upstream, request) {
     }
     evidence.truncated ||= impact.byPou.size > limit
   }
-  evidence.semantic = semanticEvidence(upstream, raw, data, request.query, limit)
+  evidence.semantic = semanticEvidence(upstream, raw, data, searchQuery, limit)
   return { ...projection, evidence }
 }
 

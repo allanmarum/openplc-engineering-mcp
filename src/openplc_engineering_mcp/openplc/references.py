@@ -1409,7 +1409,9 @@ def find_references(
     if native_evidence:
         from openplc_engineering_mcp.openplc.native_project import inspect_native_project
 
-        native = inspect_native_project(project_path, query=display_name, kind=target_kind_out)
+        native = inspect_native_project(
+            project_path, query=display_name, kind=target_kind_out, _snapshot=call_evidence.snapshot,
+        )
         if native["warnings"]:
             raise ToolError("Native project model is incomplete: " + "; ".join(native["warnings"]))
         result["native_evidence"] = native["evidence"]
