@@ -9,13 +9,26 @@ theme:
 
 nav:
   - Home: index.md
-  - Getting Started: getting-started.md
-  - Validation Environment: validation-environment.md
-  - Architecture: architecture.md
-  - MCP Tools: tools.md
-  - OpenPLC Projects: openplc-projects.md
-  - Development: development.md
-  - Scope: scope.md
-  - Release Contract: release-contract.md
-  - Development Contract: development-contract.md
-  - Research Context: research.md
+  - User guide:
+      - Getting Started: getting-started.md
+      - MCP Tools: tools.md
+      - OpenPLC Projects: openplc-projects.md
+      - Scope: scope.md
+  - Development and validation:
+      - Architecture: architecture.md
+      - Native Integration: native-first.md
+      - POU Lifecycle Qualification: pou-lifecycle-qualification.md
+      - Validation Environment: validation-environment.md
+      - Development: development.md
+      - Development Contract: development-contract.md
+  - Research and history:
+      - Research Context: research.md
+      - Frozen Research Release Contract: release-contract.md
+
+validation:
+  nav:
+    omitted_files: warn
+  links:
+    not_found: warn
+    unrecognized_links: warn
+    anchors: warn

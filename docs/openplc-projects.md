@@ -228,7 +228,7 @@ An empty POU name, an unknown POU name, or an unreadable selected source is rais
 
 ## POU creation (D3 draft)
 
-`create_pou` publishes a new canonical source file only after checking workspace authorization, the absence precondition, known engineering names, symlinks, and the unchanged engineering snapshot. Textual and hybrid bodies are supported; LD/FBD creation currently emits the native empty body shape only. No raw graphical JSON is accepted. The operator configures the complete native library archive pool with `OPENPLC_MCP_LIBRARY_ROOTS`; names are checked against the archive manifests and native HMI/device paths. Nonempty native graph construction is still blocked.
+`create_pou` publishes a new canonical source file only after checking workspace authorization, the absence precondition, known engineering names, symlinks, and the unchanged engineering snapshot. Textual and hybrid bodies are supported. LD/FBD creation accepts empty diagrams or the limited [domain graph-spec subset](native-first.md#domain-graph-authoring); raw graphical JSON and arbitrary networks are not accepted. The operator configures the complete native library archive pool with `OPENPLC_MCP_LIBRARY_ROOTS`; names are checked against the archive manifests and native HMI/device paths. See the [qualification audit](pou-lifecycle-qualification.md) for tested cases and limits.
 
 ## POU identity lifecycle (D3 draft)
 
@@ -242,7 +242,7 @@ The operation is constrained to keep that replacement safe:
 
 - the POU already exists and is resolved by domain name, never by a caller-supplied path;
 - exactly one recognized current-format source file matches the requested stem;
-- complete raw-source replacement is ST-only; domain-field editing supports textual and hybrid POUs, with graphical body/interface edits blocked pending the native adapter;
+- complete raw-source replacement is ST-only; selected fields support textual and hybrid POUs. Graphical documentation can be changed, and `graph_spec` replaces a whole supported LD/FBD body; graphical declaration edits require a replacement graph;
 - the project lies within the authorized workspace roots;
 - the target is an existing regular file inside the project root and is not itself a symlink;
 - the replacement declares the same POU type and exactly the same name, declares a Function return type where applicable, and contains the matching terminal keyword;

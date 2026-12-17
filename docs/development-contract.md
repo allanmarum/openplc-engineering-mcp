@@ -29,7 +29,7 @@ The server exposes the following tools over local stdio through the official MCP
 | `get_execution_configuration` | Read-only Tasks and Program Instances |
 | `get_io_configuration` | Read-only active-board physical I/O inspection |
 | `read_pou` | Read-only source, exact-byte hash, and structured body inspection |
-| `create_pou` | Guarded creation; textual/hybrid bodies and empty native diagrams only in this draft |
+| `create_pou` | Guarded creation; textual/hybrid bodies and the limited LD/FBD graph-spec subset |
 | `update_pou` | Legacy complete ST replacement or selected native POU fields |
 | `duplicate_pou` | Copy with verified identity and exact source revision |
 | `rename_pou` | Rename static proven references; refuse incomplete relevant scans |
@@ -61,7 +61,7 @@ remain local responsibilities.
 
 D4 replaces the local variable declaration and datatype parsers with direct
 calls to the pinned upstream source through a private, versioned JSON/stdin
-bridge. It adds no public tools and retains D3 mutation and scope boundaries.
+bridge. It adds no public tools; the mutation surface has since gained the limited graph-spec subset described below.
 Native parser errors are not replaced with fallback results. Canonical POU creation, new identifiers, structured declarations, graphical body shape checks and bundled signatures also use upstream implementations. See the
 [installation, audit and limitations](native-first.md). D4 is not a
 qualification of the incomplete D3 graphical/reference features.
@@ -109,7 +109,7 @@ Machine-readable pins live in [`environment/validation.json`](https://github.com
 - Clone/export/import copy only recognized current-format engineering files (`project.json`, `library.json`, `pous/**`, `datatypes/**`, `devices/**` as recognized by the structure tool). `build/`, credentials, and unrecognized sidecar files are not included. All three operations require a recognized `library.json` for `plc-library`; shallow inspection remains unchanged. The ZIP package format is documented in [MCP tools](tools.md); it is **not** an official OpenPLC archive and **not** a legacy converter.
 - Project deletion is not an implicit lifecycle operation and is not exposed.
 - Compilation remains a separate explicit operation. Persistence success ≠ compiler acceptance ≠ runtime behavior.
-- D3 draft adds guarded `create_pou` and field-selective `update_pou`, default-denied outside authorized workspace roots. New identities require the complete trusted native archive pool. Duplication and conservative static rename/delete use staged recoverable transactions. Graphical editing and reference refactoring remain partial; dynamic refactoring and complete native qualification remain blocked. See the [lifecycle capability audit](pou-lifecycle-qualification.md) for the narrow graphical subset.
+- D3 draft adds guarded `create_pou` and field-selective `update_pou`, default-denied outside authorized workspace roots. New identities require the complete trusted native archive pool. Duplication and conservative static rename/delete use staged recoverable transactions. Graphical documentation and whole-body replacement using the limited graph-spec subset are available; declaration edits require a replacement graph. Graphical reference refactoring is partial; general graphical and dynamic refactoring remain blocked, and complete native qualification has not been established. See the [capability audit](pou-lifecycle-qualification.md).
 - Feature 02 inspection tools are read-only. They apply project containment checks and never mutate sources during inspection. Python and C++ project sources are treated as data and are never executed.
 
 ## Platform support
