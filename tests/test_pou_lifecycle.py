@@ -8,10 +8,11 @@ import pytest
 from conftest import copy_native_library, requires_symlinks
 from mcp.server.mcpserver.exceptions import ToolError
 
-from openplc_engineering_mcp.openplc import pou_lifecycle
+from openplc_engineering_mcp.openplc import pou_lifecycle, pou_transaction
 from openplc_engineering_mcp.openplc.native_bridge import invoke_native
 from openplc_engineering_mcp.openplc.pou_lifecycle import create_pou, delete_pou, duplicate_pou, rename_pou
 from openplc_engineering_mcp.openplc.pou_namespace import library_pool
+from openplc_engineering_mcp.openplc.pou_source import split_source
 from openplc_engineering_mcp.openplc.pous import PouType, read_pou, update_pou
 
 
@@ -319,6 +320,90 @@ def test_duplicate_all_native_representations(project: Path, language: str) -> N
     assert copied["content_hash"] == result["content_hash"]
     assert copied["language"] == language
     assert copied["content"] == original["content"].replace("OriginalBlock", "OtherBlock")
+
+
+@pytest.mark.parametrize("language", ["ld", "fbd"])
+def test_graphical_lifecycle_keeps_rung_comments_and_graph_bytes(project: Path, language: str) -> None:
+    created = create_pou(str(project), "OriginalBlock", "function-block", language, True,
+                         declarations_text="VAR\n done : BOOL;\nEND_VAR")
+    path = project / f"pous/function-blocks/OriginalBlock.{language}"
+    envelope = split_source(path.read_text(), "function-block", "OriginalBlock", language)
+    body = json.loads(envelope.body)
+    if language == "ld":
+        spec = {"rungs": [{"comment": "OriginalBlock and OtherBlock notes",
+                           "elements": [{"kind": "coil", "variable": "done"}]}]}
+        updated = update_pou(str(project), "OriginalBlock", None, created["content_hash"], graph_spec=spec)
+        revision = updated["content_hash"]
+    else:
+        body["rung"]["comment"] = "OriginalBlock and OtherBlock notes"
+        path.write_text(envelope.documentation + envelope.header + envelope.declarations
+                        + "\n" + json.dumps(body) + "\n" + envelope.terminal)
+        revision = read_pou(str(project), "OriginalBlock")["content_hash"]
+    before = path.read_bytes()
+    copied = duplicate_pou(str(project), "OriginalBlock", "OtherBlock", revision, True)
+    copy = read_pou(str(project), "OtherBlock")
+    assert copy["content_hash"] == copied["content_hash"]
+    assert copy["body_text"] is not None
+    assert "OriginalBlock and OtherBlock notes" in copy["body_text"]
+    assert path.read_bytes() == before
+    renamed = rename_pou(str(project), "OriginalBlock", "RenamedBlock", revision, True)
+    reopened = read_pou(str(project), "RenamedBlock")
+    assert reopened["content_hash"] == renamed["content_hash"]
+    assert reopened["body_text"] is not None
+    assert json.loads(reopened["body_text"])["name"] == "RenamedBlock"
+    assert "OriginalBlock and OtherBlock notes" in reopened["body_text"]
+
+
+@pytest.mark.parametrize("language", ["ld", "fbd"])
+@pytest.mark.parametrize("candidate", ["OriginalBlock", "OtherBlock"])
+def test_graphical_lifecycle_rejects_unclassified_or_captured_names(
+    project: Path, language: str, candidate: str,
+) -> None:
+    create_pou(str(project), "OriginalBlock", "function-block", language, True)
+    path = project / f"pous/function-blocks/OriginalBlock.{language}"
+    envelope = split_source(path.read_text(), "function-block", "OriginalBlock", language)
+    body = json.loads(envelope.body)
+    body["unknownExtension"] = {"value": candidate}
+    path.write_text(envelope.documentation + envelope.header + envelope.declarations
+                    + "\n" + json.dumps(body) + "\n" + envelope.terminal)
+    revision = read_pou(str(project), "OriginalBlock")["content_hash"]
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    with pytest.raises(ToolError, match="unresolved self reference|capture an existing name"):
+        duplicate_pou(str(project), "OriginalBlock", "OtherBlock", revision, True)
+    with pytest.raises(ToolError, match="unresolved self reference|capture an existing name"):
+        rename_pou(str(project), "OriginalBlock", "OtherBlock", revision, True)
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize("language", ["ld", "fbd"])
+def test_graphical_lifecycle_stale_revision_and_failed_transaction_keep_project_bytes(
+    project: Path, language: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created = create_pou(str(project), "OriginalBlock", "function-block", language, True)
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    stale = "sha256:" + "0" * 64
+    with pytest.raises(ToolError, match="changed since"):
+        duplicate_pou(str(project), "OriginalBlock", "CopyBlock", stale, True)
+    with pytest.raises(ToolError, match="changed since"):
+        rename_pou(str(project), "OriginalBlock", "NewBlock", stale, True)
+    with pytest.raises(ToolError, match="changed since"):
+        delete_pou(str(project), "OriginalBlock", stale)
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    publish = pou_transaction._publish
+    count = 0
+
+    def fail_second(target: Path, expected: bytes | None, staged: Path | None) -> None:
+        nonlocal count
+        count += 1
+        if count == 2:
+            raise OSError("injected publication failure")
+        publish(target, expected, staged)
+
+    monkeypatch.setattr(pou_transaction, "_publish", fail_second)
+    with pytest.raises(ToolError, match="injected publication failure"):
+        rename_pou(str(project), "OriginalBlock", "NewBlock", created["content_hash"], True)
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
 
 
 def test_rename_referenced_function_requires_exact_caller_revision(project: Path) -> None:
