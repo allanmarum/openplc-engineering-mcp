@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.compiler import compile_project
 from openplc_engineering_mcp.openplc.lifecycle import (
@@ -17,6 +18,7 @@ from openplc_engineering_mcp.openplc.lifecycle import (
     import_project,
     update_project_metadata,
 )
+from openplc_engineering_mcp.openplc.native_project import inspect_native_project
 from openplc_engineering_mcp.openplc.overview import get_project_overview
 from openplc_engineering_mcp.openplc.pou_lifecycle import create_pou, delete_pou, duplicate_pou, rename_pou
 from openplc_engineering_mcp.openplc.pous import read_pou, update_pou
@@ -193,3 +195,55 @@ def test_native_referenced_rename_duplicate_and_delete_compile(workspace_root: P
     delete_pou(project, "CopyCalc", duplicated["content_hash"])
     final = compile_project(project)
     assert final["success"], final
+
+
+def _native_graphical_pou_lifecycle_compiles_and_reopens(workspace_root: Path, language: str) -> None:
+    project = create_project(
+        f"NativeGraphLifecycle{language.upper()}", str(workspace_root), language="st",
+    )["path"]
+    _select_validation_target(project)
+    declarations = "VAR\n    signal : BOOL;\n    output : BOOL;\nEND_VAR"
+    graph = (
+        {"rungs": [{"comment": "Auxiliary and CopyAux notes", "elements": [
+            {"kind": "contact", "variable": "signal"}, {"kind": "coil", "variable": "output"},
+        ]}]}
+        if language == "ld" else
+        {"nodes": [{"id": "i", "kind": "input-variable", "variable": "signal"},
+                   {"id": "o", "kind": "output-variable", "variable": "output"}],
+         "edges": [{"source": "i", "source_port": "output-variable",
+                    "target": "o", "target_port": "input-variable"}]}
+    )
+    created = create_pou(project, "Auxiliary", "function-block", language, True,
+                         declarations_text=declarations, graph_spec=graph)
+    first = compile_project(project)
+    assert first["success"], first
+    updated = update_pou(project, "Auxiliary", None, created["content_hash"],
+                         documentation="Updated graph", graph_spec=graph)
+    before = Path(project, f"pous/function-blocks/Auxiliary.{language}").read_bytes()
+    with pytest.raises(ToolError, match="changed since"):
+        update_pou(project, "Auxiliary", None, created["content_hash"], graph_spec=graph)
+    assert Path(project, f"pous/function-blocks/Auxiliary.{language}").read_bytes() == before
+    copied = duplicate_pou(project, "Auxiliary", "CopyAux", updated["content_hash"], True)
+    renamed = rename_pou(project, "Auxiliary", "RenamedAux", updated["content_hash"], True)
+    for name in ("CopyAux", "RenamedAux"):
+        reopened = read_pou(project, name)
+        assert reopened["body_text"] is not None
+        assert json.loads(reopened["body_text"])["name"] == name
+        assert reopened["graph"] is not None
+    native = inspect_native_project(project, include_model=True)
+    assert not native["warnings"], native["warnings"]
+    persisted = {pou["name"]: pou for pou in native["model"]["pous"]}
+    for name in ("CopyAux", "RenamedAux"):
+        assert persisted[name]["body"]["value"]["name"] == name
+    compiled = compile_project(project)
+    assert compiled["success"], compiled
+    assert copied["content_hash"] is not None and renamed["content_hash"] is not None
+    delete_pou(project, "CopyAux", copied["content_hash"])
+    delete_pou(project, "RenamedAux", renamed["content_hash"])
+    final = compile_project(project)
+    assert final["success"], final
+
+
+def test_native_graphical_pou_lifecycle_compiles_and_reopens(workspace_root: Path) -> None:
+    for language in ("ld", "fbd"):
+        _native_graphical_pou_lifecycle_compiles_and_reopens(workspace_root, language)

@@ -94,6 +94,15 @@ def _graph_has_native_code(strings: list[tuple[JsonPath, bool, str, Span]]) -> b
     )
 
 
+def _graph_rung_comment(path: JsonPath, key: bool, language: str) -> bool:
+    """Only the pinned Editor's rung comment fields are non-executable text."""
+    if key:
+        return False
+    if language == "ld":
+        return len(path) == 3 and path[0] == "rungs" and isinstance(path[1], int) and path[2] == "comment"
+    return language == "fbd" and path == ("rung", "comment")
+
+
 def reidentify_source(target: PouInfo, content: str, new_name: str, *, copying: bool) -> str:
     """Change declaration identity and only proven implicit self references."""
     old_name = target["name"]
@@ -129,8 +138,17 @@ def reidentify_source(target: PouInfo, content: str, new_name: str, *, copying: 
             raise _block(path, "native diagram identity could not be verified")
         if _graph_has_native_code(strings) and not copying:
             raise _block(path, "diagram contains opaque host-language code")
-        if any(_occurrences(value, old_name) and span not in identities for _, _, value, span in strings):
+        if any(
+            _occurrences(value, old_name) and span not in identities
+            and not _graph_rung_comment(p, key, language)
+            for p, key, value, span in strings
+        ):
             raise _block(path, "unresolved self reference in graphical body")
+        if any(
+            _occurrences(value, new_name) and not _graph_rung_comment(p, key, language)
+            for p, key, value, _ in strings
+        ):
+            raise _block(path, "new identity would capture an existing name in graphical body")
         body = _replace(body, set(identities), json.dumps(new_name))
     elif language in ("python", "cpp"):
         if _occurrences(body, old_name):
@@ -301,7 +319,10 @@ def reference_changes(
                 strings = _json_spans(envelope.body, path)
                 if _graph_has_native_code(strings):
                     raise _block(path, "diagram contains opaque host-language code")
-                if sites or any(_occurrences(value, old_name) for _, _, value, _ in strings):
+                if sites or any(
+                    _occurrences(value, old_name) and not _graph_rung_comment(p, key, language)
+                    for p, key, value, _ in strings
+                ):
                     raise _block(path, "graphical references require the native graph refactoring adapter")
                 body = envelope.body
             else:

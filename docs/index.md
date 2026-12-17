@@ -34,6 +34,7 @@ Do not load the entire `docs/` directory by default.
 | Change execution configuration inspection | [`openplc-projects.md`](openplc-projects.md), [`tools.md`](tools.md) | `src/openplc_engineering_mcp/openplc/execution.py`, `tests/test_execution.py` |
 | Change physical I/O configuration inspection | [`openplc-projects.md`](openplc-projects.md), [`tools.md`](tools.md) | `src/openplc_engineering_mcp/openplc/io.py`, `tests/test_io.py` |
 | Change POU discovery, access, or update | [`openplc-projects.md`](openplc-projects.md), [`tools.md`](tools.md) | `src/openplc_engineering_mcp/openplc/pous.py`, `tests/test_pous.py` |
+| Audit POU lifecycle or LD/FBD qualification | [`pou-lifecycle-qualification.md`](pou-lifecycle-qualification.md) | `src/openplc_engineering_mcp/openplc/pou_refactor.py`, `tests/test_pou_lifecycle.py`, `tests/test_lifecycle_native.py` |
 | Change POU variable inspection | [`openplc-projects.md`](openplc-projects.md), [`tools.md`](tools.md) | `src/openplc_engineering_mcp/openplc/variables.py`, `tests/test_variables.py` |
 | Change project data-type inspection | [`openplc-projects.md`](openplc-projects.md), [`tools.md`](tools.md) | `src/openplc_engineering_mcp/openplc/datatypes.py`, `tests/test_datatypes.py` |
 | Change OpenPLC compilation or diagnostics | [`tools.md`](tools.md), [`architecture.md`](architecture.md) | `src/openplc_engineering_mcp/openplc/compiler.py`, `tests/test_compiler.py` |
