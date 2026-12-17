@@ -312,7 +312,7 @@ Arguments: `project_path`, `pou_name`, `new_name`, `expected_content_hash`, `exp
 
 ### `rename_pou`
 
-Arguments: `project_path`, `pou_name`, `new_name`, `expected_content_hash`, `expected_absent: true`, optional `expected_reference_hashes` (mapping of affected engineering-relative file identities to exact SHA-256 revisions). If reference hashes are missing or stale, the error returns the required map without writing. Supported proven external rewrites are textual function calls confirmed by D2 reference coordinates, simple IEC function-block type declarations, and Program Instance `program` bindings in project metadata. Unrelated bytes remain unchanged.
+Arguments: `project_path`, `pou_name`, `new_name`, `expected_content_hash`, `expected_absent: true`, optional `expected_reference_hashes` (mapping of affected engineering-relative file identities to exact SHA-256 revisions). If reference hashes are missing or stale, the error returns the required map without writing. Supported proven external rewrites include textual function calls, simple IEC function-block type declarations, Program Instance `program` bindings, and a narrow subset of direct project-function blocks in LD/FBD. Graphical edits require native scoped binding plus an independent complete exact-token scan and complete, unambiguous scalar pin associations. Unrelated bytes remain unchanged.
 
 ### `delete_pou`
 

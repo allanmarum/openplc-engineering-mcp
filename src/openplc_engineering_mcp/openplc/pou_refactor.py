@@ -18,6 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from openplc_engineering_mcp.openplc.execution import get_execution_configuration
 from openplc_engineering_mcp.openplc.lexical import blank_trivia
+from openplc_engineering_mcp.openplc.native_project import inspect_native_call_sites
 from openplc_engineering_mcp.openplc.pou_namespace import parse_json_object
 from openplc_engineering_mcp.openplc.pou_source import split_source, validate_identity
 from openplc_engineering_mcp.openplc.pous import PouContent, PouInfo, list_pous, read_pou
@@ -271,6 +272,72 @@ def _declaration_replacements(text: str, old_name: str, path: str, target: PouIn
     return proven
 
 
+def _graph_function_replacements(
+    root: Path, snapshot: dict[str, bytes], caller: PouInfo, body: str,
+    strings: list[tuple[JsonPath, bool, str, Span]], target: PouContent,
+    sites: list[ReferenceSite],
+) -> set[Span]:
+    """Prove and locate only direct, completely connected project-function blocks.
+
+    Native compiler binding is necessary, but navigation results are not edit
+    authority. Match the complete set of old-name JSON tokens independently to
+    exact node paths and recheck all pin associations against the captured bytes.
+    """
+    path, old_name, language = caller["path"], target["name"], caller["language"]
+    if target["type"] != "function":
+        raise _block(path, "graphical references require the native graph refactoring adapter")
+    evidence = inspect_native_call_sites(str(root))
+    if evidence.snapshot is None or evidence.snapshot.files != snapshot:
+        raise _block(path, "native graphical binding is incomplete or has a different revision")
+    graph = parse_json_object(body.encode("utf-8"), path)
+    spans: set[Span] = set()
+    anchors: set[tuple[str, str]] = set()
+    for parts, key, value, span in strings:
+        if not _occurrences(value, old_name) or _graph_rung_comment(parts, key, language):
+            continue
+        ld = (language == "ld" and len(parts) == 7 and parts[0] == "rungs"
+              and isinstance(parts[1], int) and parts[2] == "nodes" and isinstance(parts[3], int))
+        fbd = (language == "fbd" and len(parts) == 6 and parts[:2] == ("rung", "nodes")
+               and isinstance(parts[2], int))
+        if (key or not (ld or fbd) or parts[-3:] != ("data", "variant", "name")
+                or value.casefold() != old_name.casefold()):
+            raise _block(path, "unclassified graphical reference")
+        try:
+            rung = graph["rungs"][parts[1]] if ld else graph["rung"]
+            node = rung["nodes"][parts[3] if ld else parts[2]]
+            rung_id = rung.get("id", "rung-0" if fbd else None)
+            node_id = node["id"]
+            variant = node["data"]["variant"]
+            pins = variant["variables"]
+            if (node["type"] != "block" or variant["type"] != "function"
+                    or not isinstance(rung_id, str) or not isinstance(node_id, str)
+                    or not isinstance(pins, list)):
+                raise ValueError("unexpected block shape")
+            expected = [(p["name"].casefold(), p["class"]) for p in pins
+                        if p.get("class") in ("input", "output")]
+        except (KeyError, IndexError, TypeError, AttributeError, ValueError) as exc:
+            raise _block(path, "invalid graphical block shape") from exc
+        matches = [b for b in evidence.graph_blocks if b.path == path and b.node_id == node_id
+                   and b.rung_id == rung_id and b.target_kind == "pou"
+                   and b.target_path == target["path"] and b.target == old_name and b.instance is None]
+        if len(matches) != 1 or not expected or len(expected) != len(set(expected)):
+            raise _block(path, "graphical function binding is missing or ambiguous")
+        actual = [(pin.name.casefold(), pin.direction) for pin in matches[0].pins]
+        if len(actual) != len(expected) or set(actual) != set(expected):
+            raise _block(path, "graphical function pin associations are incomplete or ambiguous")
+        if (rung_id, node_id) in anchors:
+            raise _block(path, "duplicate graphical function identity")
+        anchors.add((rung_id, node_id))
+        spans.add(span)
+    if not spans:
+        raise _block(path, "graphical function reference could not be located")
+    if any(site["scope"] != "graph" or site["kind"] != "call" or site["resolution"] != "resolved"
+           or (site["rung_id"], site["node_id"]) not in anchors for site in sites):
+        raise _block(path, "unresolved or additional graphical reference")
+    evidence.verify_current()
+    return spans
+
+
 def reference_changes(
     root: Path, snapshot: dict[str, bytes], target: PouContent, new_name: str | None,
 ) -> dict[str, bytes]:
@@ -319,12 +386,21 @@ def reference_changes(
                 strings = _json_spans(envelope.body, path)
                 if _graph_has_native_code(strings):
                     raise _block(path, "diagram contains opaque host-language code")
-                if sites or any(
+                relevant = any(
                     _occurrences(value, old_name) and not _graph_rung_comment(p, key, language)
                     for p, key, value, _ in strings
-                ):
-                    raise _block(path, "graphical references require the native graph refactoring adapter")
-                body = envelope.body
+                )
+                if relevant or sites:
+                    if new_name is None:
+                        raise _block(
+                            path, "graphical references require the native graph refactoring adapter",
+                        )
+                    spans = _graph_function_replacements(
+                        root, snapshot, caller, envelope.body, strings, target, sites,
+                    )
+                    body = _replace(envelope.body, spans, json.dumps(new_name))
+                else:
+                    body = envelope.body
             else:
                 _strict_code(envelope.declarations, path)
                 _strict_code(envelope.body, path)
