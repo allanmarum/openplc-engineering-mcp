@@ -37,16 +37,20 @@ The tested client configuration uses the official MCP Python SDK over local stdi
 
 - **command**: the absolute path to the installed `openplc-engineering-mcp` console script (from a checkout: `<checkout>/.venv/bin/openplc-engineering-mcp`);
 - **arguments**: none;
-- **environment**: inherit the client environment, with `OPENPLC_MCP_NATIVE_ROOT` and `OPENPLC_MCP_NODE` configured for D4 operations, and `openplc-cli` reachable on `PATH` for `compile_project`;
+- **environment**: pass `OPENPLC_MCP_NATIVE_ROOT` and `OPENPLC_MCP_NODE` explicitly for D4 operations, and include `openplc-cli` on `PATH` for `compile_project`. The SDK inherits only a safe subset of the client environment, not arbitrary `OPENPLC_MCP_*` variables;
 - **working directory**: any directory; the server resolves every project through the absolute `project_path` argument and never depends on the client's working directory;
 - **credentials**: none; the server performs no network access or authentication.
 
 ```python
+import os
 import anyio
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
-server = StdioServerParameters(command="/absolute/path/to/openplc-engineering-mcp")
+server = StdioServerParameters(
+    command="/absolute/path/to/openplc-engineering-mcp",
+    env={key: os.environ[key] for key in ("OPENPLC_MCP_NATIVE_ROOT", "OPENPLC_MCP_NODE")},
+)
 
 async def main() -> None:
     async with stdio_client(server) as (read_stream, write_stream):
@@ -62,9 +66,10 @@ This exact boundary — an external client process, real stdio, the installed co
 
 ## Complete engineering example
 
-One session performing the full documented workflow: inspect, read, replace with the exact-byte hash, compile, diagnose a failure, correct it with the hash `update_pou` returned, and recompile successfully.
+The following example assumes a disposable, compilable current-format project containing an ST Program named `main`, configured for the pinned Runtime v4 target. Configure the [native bridge](native-first.md#installation) and put the pinned `openplc-cli` on `PATH` first. The example replaces the original POU, deliberately introduces a compilation error, then writes a new valid body; it does not restore the original source. Do not use a production project. It illustrates the workflow, but this exact snippet is not itself a qualification record.
 
 ```python
+import os
 import anyio
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
@@ -72,7 +77,11 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 PROJECT = "/absolute/path/to/the/openplc/project"
 server = StdioServerParameters(
     command="/absolute/path/to/openplc-engineering-mcp",
-    env={"OPENPLC_MCP_WORKSPACE_ROOTS": PROJECT},
+    env={
+        "OPENPLC_MCP_WORKSPACE_ROOTS": PROJECT,
+        "OPENPLC_MCP_NATIVE_ROOT": os.environ["OPENPLC_MCP_NATIVE_ROOT"],
+        "OPENPLC_MCP_NODE": os.environ["OPENPLC_MCP_NODE"],
+    },
 )
 
 async def main() -> None:
@@ -154,7 +163,7 @@ anyio.run(main)
 - Compilations and POU updates on one project are serialized; a cancelled request stops waiting without starting work ([concurrency](tools.md#compile_project)).
 - Diagnostics are process-local, keyed per resolved project, and invalidated by server-observed operations only; a restart starts empty ([diagnostics lifetime](tools.md#get_diagnostics)).
 - Do not edit the same project in the OpenPLC Editor while operating on it through the MCP ([editor interaction](openplc-projects.md#pou-update)).
-- Only the Ubuntu 24.04 / CPython 3.12.14 baseline is qualified; installation elsewhere is unsupported ([release contract](release-contract.md#platform-support)).
+- Ubuntu 24.04 / CPython 3.12.14 is the release qualification baseline; other environments are unqualified under that contract ([release contract](release-contract.md#platform-support)).
 
 ## Open with MCP Inspector
 

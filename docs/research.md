@@ -2,6 +2,8 @@
 
 Load this document only when a task depends on the academic or experimental purpose of the repository.
 
+The related [thesis repository](https://github.com/allanmarum/thesis) contains the dissertation and [experimental protocol and infrastructure](https://github.com/allanmarum/thesis/tree/main/experiments). Treat its recorded commits and environment descriptions as evidence for those experiments, rather than assuming they describe the latest development surface.
+
 ## Role of the repository
 
 `openplc-engineering-mcp` is intended to serve as the software artifact for research on how LLM agents interact with IEC 61131-3 PLC engineering environments through a domain-specific Model Context Protocol interface.

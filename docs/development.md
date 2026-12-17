@@ -10,6 +10,8 @@ Install dependencies:
 uv sync --locked --python 3.12.14
 ```
 
+Set up the [pinned native bridge](native-first.md#installation) before running the full suite. CI provisions it first; installing Python dependencies alone is insufficient. Real CLI integration tests additionally require the full [validation environment](validation-environment.md).
+
 Run the test suite:
 
 ```bash
@@ -36,7 +38,7 @@ The project configuration for dependencies, Ruff, and Pyright is in `pyproject.t
 
 Use `tests/test_server.py` for MCP-level contract coverage through the official SDK's in-memory `Client(mcp)` interface. This verifies tool discovery, annotations, structured content, and tool-error behavior.
 
-`tests/test_stdio_e2e.py` validates the deployable MCP boundary: the SDK launches a separate server process with the current Python interpreter (`-m openplc_engineering_mcp.server`) and communicates over real stdio. It covers initialization, tool discovery, project validation, and a POU read/update/read round trip. SDK context managers own process cleanup, and protocol waits are bounded. This test runs in the normal suite without OpenPLC or `openplc-cli`.
+`tests/test_stdio_e2e.py` validates the deployable MCP boundary: the SDK launches a separate server process with the current Python interpreter (`-m openplc_engineering_mcp.server`) and communicates over real stdio. It covers initialization, tool discovery, project validation, and a POU read/update/read round trip. SDK context managers own process cleanup, and protocol waits are bounded. This test does not require `openplc-cli`; POU parsing requires the configured native bridge.
 
 Keep domain implementation behavior close to the implementation modules:
 
@@ -64,6 +66,7 @@ Build locally with:
 
 ```bash
 python -m pip install -r requirements-docs.txt
+mkdocs build --strict
 mkdocs serve
 ```
 

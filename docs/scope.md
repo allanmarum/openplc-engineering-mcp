@@ -2,7 +2,7 @@
 
 ## Current implementation
 
-The project is an experimental MCP server for local OpenPLC engineering operations. [Release contract revision 1](release-contract.md) freezes the thirteen-tool research interface. The current development surface is the twenty-seven-tool [development contract D3 (draft)](development-contract.md), which adds incomplete POU lifecycle development to D2. Neither document asserts that release qualification is complete.
+The project is an experimental MCP server for local OpenPLC engineering operations. [Release contract revision 1](release-contract.md) freezes the thirteen-tool research interface. The current development surface is the twenty-seven-tool [development contract D4 (draft)](development-contract.md), which builds on the incomplete D3 POU lifecycle. Neither document asserts that release qualification is complete.
 
 Project, execution-configuration, physical-I/O, data-type, POU, variable, symbol, reference, and diagnostic inspection is read-only. Local write-capable operations are `create_pou`, `update_pou`, `duplicate_pou`, `rename_pou`, `delete_pou`, compilation, and the lifecycle tools (`create_project`, `update_project_metadata`, `clone_project`, `export_project`, `import_project`). Lifecycle source projects, import archives and destinations require authorized workspace roots. Metadata updates maintain a persistent recovery guard that blocks unsafe operations until a trusted operator recovers an incomplete transaction.
 
@@ -48,7 +48,7 @@ The implementation currently covers:
 - project-defined data-type inspection from `datatypes/*.dt` files;
 - POU discovery with structured identity fields;
 - POU content reading with structured body/interface inspection (textual, hybrid, graphical);
-- guarded POU creation and field editing in the unqualified D3 draft;
+- guarded POU creation, field editing and conservative identity lifecycle in the D4 draft, including a limited LD/FBD graph-spec subset;
 - POU variable/interface discovery;
 - resource-level global variable inspection;
 - engineering symbol discovery (types, GVLs, globals, builtins, libraries, tasks, I/O, communication, POUs);
@@ -65,10 +65,10 @@ The implementation currently covers:
 The current server does not provide:
 
 - complete graphical/dynamic reference refactoring, POU type conversion, or language conversion;
-- native nonempty LD/FBD domain graph authoring and replacement;
+- arbitrary LD/FBD graph authoring or raw graphical JSON updates (the supported graph-spec subset is described in [native-first](native-first.md#domain-graph-authoring));
 - project, execution, device, data-type, or resource-level configuration modification (except verified project/library metadata fields);
 - data-type creation, modification, deletion, or recursive resolution;
-- built-in IEC or OpenPLC library data-type discovery with full `.stlib` signatures;
+- complete built-in IEC and OpenPLC library type and signature discovery (available native and archive information is partial);
 - standalone variable creation or modification tools (POU-local declarations can change through complete ST POU replacement);
 - project-wide free-text source search (symbol-name search only);
 - SFC load/save/inspect/compile as a real current-format language (upstream stub);
