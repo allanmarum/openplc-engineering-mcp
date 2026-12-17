@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
+from openplc_engineering_mcp.openplc import native_bridge
 from openplc_engineering_mcp.openplc.compiler import compile_project
 from openplc_engineering_mcp.openplc.lifecycle import (
     clone_project,
@@ -247,3 +248,42 @@ def _native_graphical_pou_lifecycle_compiles_and_reopens(workspace_root: Path, l
 def test_native_graphical_pou_lifecycle_compiles_and_reopens(workspace_root: Path) -> None:
     for language in ("ld", "fbd"):
         _native_graphical_pou_lifecycle_compiles_and_reopens(workspace_root, language)
+
+
+def test_native_graphical_function_rename_compiles_and_reopens(workspace_root: Path) -> None:
+    root, node = native_bridge._configuration()
+    probe = Path(__file__).with_name("native_graph_binding_probe.cjs")
+    for language in ("ld", "fbd"):
+        project = Path(create_project(f"NativeGraphRename{language.upper()}", str(workspace_root))["path"])
+        _select_validation_target(str(project))
+        target = create_pou(
+            str(project), "EchoProbe", "function", "st", True,
+            declarations_text="VAR_INPUT\n    flagIn : BOOL;\nEND_VAR",
+            body_text="EchoProbe := flagIn;", return_type="BOOL",
+        )
+        generated = subprocess.run(
+            [node, str(probe), str(root), language, "function", "EchoProbe"],
+            cwd=root, env=native_bridge._environment(), capture_output=True,
+            encoding="utf-8", timeout=30, check=True,
+        )
+        path = project / f"pous/programs/GraphCaller.{language}"
+        path.write_text(generated.stdout)
+        metadata = project / "project.json"
+        document = json.loads(metadata.read_text())
+        document["data"]["configuration"]["resource"]["instances"][0]["program"] = "GraphCaller"
+        metadata.write_text(json.dumps(document))
+        initial = compile_project(str(project))
+        assert initial["success"], initial
+        caller = read_pou(str(project), "GraphCaller")
+        before = path.read_bytes()
+        renamed = rename_pou(str(project), "EchoProbe", "NewEcho", target["content_hash"], True,
+                             {caller["path"]: caller["content_hash"]})
+        assert path.read_bytes() == before.replace(b'"EchoProbe"', b'"NewEcho"')
+        native = inspect_native_project(str(project), include_model=True)
+        assert not native["warnings"], native["warnings"]
+        assert {pou["name"] for pou in native["model"]["pous"]} >= {"GraphCaller", "NewEcho"}
+        final = compile_project(str(project))
+        assert final["success"], final
+        assert renamed["content_hash"] is not None
+        with pytest.raises(ToolError, match="graphical references"):
+            delete_pou(str(project), "NewEcho", renamed["content_hash"])
